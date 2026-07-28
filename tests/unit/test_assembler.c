@@ -198,6 +198,25 @@ static void test_mnemonic_in_operand(void)
     CHECK_EQ_INT(r.errors, 0);
 }
 
+static void test_rst_out_of_range(void)
+{
+    /* Valid RST 0..7 -> C7H|(n<<3); out-of-range n>=8 flags V and emits the
+     * genuine 2.0 error-path artifact byte 0x56|((n&1)<<3)|((n&4)<<3), which
+     * depends only on bits 0 and 2 of n (golden RSTPROBE). */
+    static const char *src =
+        "\tRST 7\r\n"   /* valid  -> FF */
+        "\tRST 8\r\n"   /* n&1=0 n&4=0 -> 56, V */
+        "\tRST 9\r\n"   /* n&1=1        -> 5E, V */
+        "\tRST 12\r\n"  /* n&4=4        -> 76, V */
+        "\tRST 13\r\n"  /* n&1=1 n&4=4  -> 7E, V */
+        "\tEND\r\n";
+    static const uint8_t exp[] = { 0xFF, 0x56, 0x5E, 0x76, 0x7E };
+    log_t L;
+    drasm_asm_result_t r = run(src, &L, NULL);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK(r.errors >= 4); /* four V errors, one per out-of-range RST */
+}
+
 int main(void)
 {
     test_encodings();
@@ -206,5 +225,6 @@ int main(void)
     test_conditional_assembly();
     test_undefined_symbol_error();
     test_mnemonic_in_operand();
+    test_rst_out_of_range();
     TEST_MAIN_RETURN();
 }

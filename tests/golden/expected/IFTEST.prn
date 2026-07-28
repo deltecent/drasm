@@ -1,0 +1,27 @@
+
+
+ 0100           	ORG	100H
+ 0001 =         TRUE	EQU	1
+ 0000 =         FALSE	EQU	0
+                ;	IF WITH A TRUE CONDITION -> BODY ASSEMBLED
+                	IF	TRUE
+ 0100 AA        	DB	0AAH
+                	ENDIF
+                ;	IF WITH A FALSE CONDITION -> BODY SKIPPED
+                	IF	FALSE
+                	DB	0BBH
+                	ENDIF
+                ;	EXPRESSION CONDITIONS
+                	IF	1+1-2		;=0, FALSE
+                	DB	0CCH
+                	ENDIF
+                	IF	5 AND 1		;=1, TRUE
+ 0101 DD        	DB	0DDH
+                	ENDIF
+ 0102 EE        	DB	0EEH
+                ;	SET IS RE-DEFINABLE (UNLIKE EQU)
+                CNT	SET	5
+ 0103 05        	DB	CNT		;=05
+                CNT	SET	10
+ 0104 0A        	DB	CNT		;=0A
+ 0105           	END

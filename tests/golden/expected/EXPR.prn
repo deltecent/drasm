@@ -1,0 +1,20 @@
+
+
+ 0100           	ORG	100H
+                ;	OPERATOR PRECEDENCE AND EVALUATION
+ 0100 07        	DB	1+2*3		;=07  (* BINDS TIGHTER THAN +)
+ 0101 09        	DB	(1+2)*3		;=09  (PARENTHESES)
+ 0102 00        	DB	10H AND 0FH	;=00
+ 0103 FF        	DB	0F0H OR 0FH	;=FF
+ 0104 F0        	DB	0FFH XOR 0FH	;=F0
+ 0105 01        	DB	7 MOD 3		;=01
+ 0106 08        	DB	1 SHL 3		;=08
+ 0107 10        	DB	80H SHR 3	;=10
+ 0108 02        	DB	5-2-1		;=02  (LEFT ASSOCIATIVE)
+ 0109 41        	DB	'A'		;=41  ONE-CHAR STRING VALUE
+ 010A 4142      	DW	'AB'		;TWO-CHAR STRING BYTE ORDER
+ 010C FFFF      	DW	-1		;=FFFF (16-BIT WRAP)
+ 010E FFFF      	DW	NOT 0		;=FFFF
+ 0110 0001      	DW	1 SHL 8		;=0100
+ 0112 0200      	DW	($+2)-$		;=0002 SELF-RELATIVE
+ 0114           	END

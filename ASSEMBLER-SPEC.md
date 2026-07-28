@@ -273,6 +273,11 @@ a OR b AND NOT c + d SHL e → a OR (b AND (NOT (c + (d SHL e))))
 - Label **required**, must not label any other statement.
 - Assigns evaluated expression to the identifier (single, permanent value).
 - Operand must be defined before use.
+- **Redefinition (write-once violation):** re-`EQU`-ing a symbol is last-wins on
+  value; the earlier line is flagged `P` and 2.0 prints a **fixed constant**
+  `010CH` (an internal artifact, constant across ORG/value) in that line's
+  address field instead of its computed value. The final definition prints its
+  real value. (Golden `EQUREDEF`; milestone-8 finding.)
 
 ### SET — `label SET expression`
 
@@ -659,7 +664,7 @@ category; `value` is the **base opcode byte** (or register number / operator id)
 | O11 | acc-register ALU | `r` | base + r; r is any 0–7 (**incl. M**) |
 | O12 | `INR`/`DCR` | `r` | base + (r<<3); r 0–7 |
 | O13 | `INX`/`DCX` | `rp` | base + (rp<<4); rp∈{B,D,H,SP} |
-| O14 | `RST`  | `e3` | base(C7H) + (n<<3); n 0–7 |
+| O14 | `RST`  | `e3` | valid: `C7H \| (n<<3)`, n 0–7. Out-of-range (n≥8, flags `V`): 2.0 emits an error-path artifact `056H \| ((n&1)<<3) \| ((n&4)<<3)` — see §16 note. |
 | O15 | `IN`/`OUT` | `e8` | emit base, then 1 byte |
 
 Register-pair operands go through `SHREG` (value×8) then are masked: pairs use
@@ -882,6 +887,17 @@ all of them:
 | `S` | `STERR` | **Statement error** — unrecognized/mis-structured statement or operand field *(not in manual)* |
 | `B` | `SIF`/`SENDM` | **Balance error** — `IF` reached EOF without `ENDIF` (or `ENDM` mismatch) *(not in manual)* |
 | `U` | `OP7`/`FIDENT` | **Undefined symbol** referenced in an expression *(not in manual)* |
+
+**Error-path output artifacts (2.0, milestone-8 findings).** On some invalid
+inputs the flag is emitted normally but the accompanying byte/value in the
+listing is an internal 2.0 artifact rather than a clean masked result. Reproduced
+for byte-for-byte fidelity:
+- **`RST n`, n≥8** (`V`): byte is `056H | ((n&1)<<3) | ((n&4)<<3)` — a
+  `MOV r,M`-shaped opcode depending only on bits 0 and 2 of `n`, not
+  `C7H|((n&7)<<3)`. (Golden `RSTPROBE`.)
+- **`EQU` redefinition** (`P` on the earlier line): the address field shows a
+  fixed `010CH`, constant across ORG and operand value. (Golden `EQUREDEF`; see
+  §4 EQU.)
 
 Fatal (terminal) messages — exact text from the source:
 

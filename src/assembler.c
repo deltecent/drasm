@@ -287,9 +287,22 @@ static void dispatch_insn(asmst *A, const drasm_rwinfo_t *info)
         emit_byte(A, (uint8_t)(base | (rc & 0x30)));
         break;
     }
-    case OC_RST: /* n 0..7 in bits 5-3 */
-        emit_byte(A, (uint8_t)(base | shreg(A)));
+    case OC_RST: { /* n 0..7 in bits 5-3 */
+        uint8_t n = exp8(A);
+        if (n >= 8) {
+            /* Out-of-range RST: 2.0 flags V and emits an error-path artifact
+             * byte rather than C7|((n&7)<<3). The genuine ASM.COM byte is a
+             * MOV r,M-shaped value 56/5E/76/7E depending only on bits 0 and 2
+             * of n (derived from golden RSTPROBE across n=8..17). We reproduce
+             * it exactly for byte-for-byte fidelity; no well-formed program
+             * reaches this branch. See tests/golden/cases/RSTPROBE.asm. */
+            perr(A, 'V');
+            emit_byte(A, (uint8_t)(0x56 | ((n & 1) << 3) | ((n & 4) << 3)));
+        } else {
+            emit_byte(A, (uint8_t)(base | (uint8_t)(n << 3)));
+        }
         break;
+    }
     case OC_IN: /* IN/OUT e8 */
         emit_byte(A, base);
         emit_byte(A, exp8(A));
@@ -387,11 +400,19 @@ static void do_equ(asmst *A)
         (void)oper(A);
         return;
     }
+    drasm_symbol_t *s = A->sylab; /* capture before fill_label clears it */
     uint16_t save = A->aspc;
     uint16_t v = oper(A);
     A->aspc = v;
-    fill_label(A);            /* define label = value */
-    list_equ(A, v);           /* PADDR(value) + '=' at col 6 */
+    /* A phase-errored EQU (redefining an already-defined symbol so this line's
+     * value disagrees with the final last-wins value) prints a FIXED constant
+     * 010CH in the address field rather than the computed value — a genuine 2.0
+     * artifact, constant across ORG and operand value (golden EQUREDEF). The
+     * non-phase (final) definition still prints its real value. */
+    int phase = (A->pass == 1 &&
+                 ((s->type & 0x7) == 0 || s->value != v));
+    fill_label(A);            /* define label = value (may flag 'P') */
+    list_equ(A, phase ? 0x010C : v); /* PADDR(value) + '=' at col 6 */
     A->aspc = save;
 }
 

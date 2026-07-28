@@ -1,0 +1,103 @@
+
+
+ 0000           	ORG	0
+                ;	DATA MOVEMENT
+ 0000 78        	MOV	A,B
+ 0001 71        	MOV	M,C
+ 0002 56        	MOV	D,M
+ 0003 3E55      	MVI	A,55H
+ 0005 3600      	MVI	M,0
+ 0007 013412    	LXI	B,1234H
+ 000A 31FFFF    	LXI	SP,0FFFFH
+ 000D 3A0010    	LDA	1000H
+ 0010 320020    	STA	2000H
+ 0013 2A0030    	LHLD	3000H
+ 0016 220040    	SHLD	4000H
+ 0019 0A        	LDAX	B
+ 001A 1A        	LDAX	D
+ 001B 02        	STAX	B
+ 001C 12        	STAX	D
+ 001D EB        	XCHG
+                ;	ARITHMETIC / LOGIC
+ 001E 80        	ADD	B
+ 001F 86        	ADD	M
+ 0020 89        	ADC	C
+ 0021 92        	SUB	D
+ 0022 9B        	SBB	E
+ 0023 A4        	ANA	H
+ 0024 AD        	XRA	L
+ 0025 B7        	ORA	A
+ 0026 BE        	CMP	M
+ 0027 C610      	ADI	10H
+ 0029 CE20      	ACI	20H
+ 002B D630      	SUI	30H
+ 002D DE40      	SBI	40H
+ 002F E60F      	ANI	0FH
+ 0031 EEF0      	XRI	0F0H
+ 0033 F601      	ORI	01H
+ 0035 FE7F      	CPI	7FH
+ 0037 27        	DAA
+ 0038 2F        	CMA
+ 0039 37        	STC
+ 003A 3F        	CMC
+                ;	INCREMENT / DECREMENT
+ 003B 3C        	INR	A
+ 003C 05        	DCR	B
+ 003D 23        	INX	H
+ 003E 3B        	DCX	SP
+ 003F 09        	DAD	B
+                ;	ROTATE
+ 0040 07        	RLC
+ 0041 0F        	RRC
+ 0042 17        	RAL
+ 0043 1F        	RAR
+                ;	STACK / IO / SPECIAL
+ 0044 C5        	PUSH	B
+ 0045 F5        	PUSH	PSW
+ 0046 D1        	POP	D
+ 0047 F1        	POP	PSW
+ 0048 DB00      	IN	0
+ 004A D301      	OUT	1
+ 004C E3        	XTHL
+ 004D E9        	PCHL
+ 004E F9        	SPHL
+                ;	JUMPS (UNCONDITIONAL + SYNTHESIZED CONDITIONAL)
+ 004F C39400    	JMP	L1
+ 0052 C29400    	JNZ	L1
+ 0055 CA9400    	JZ	L1
+ 0058 D29400    	JNC	L1
+ 005B DA9400    	JC	L1
+ 005E E29400    	JPO	L1
+ 0061 EA9400    	JPE	L1
+ 0064 F29400    	JP	L1
+ 0067 FA9400    	JM	L1
+                ;	CALLS
+ 006A CD9400    	CALL	L1
+ 006D C49400    	CNZ	L1
+ 0070 CC9400    	CZ	L1
+ 0073 D49400    	CNC	L1
+ 0076 DC9400    	CC	L1
+ 0079 E49400    	CPO	L1
+ 007C EC9400    	CPE	L1
+ 007F F49400    	CP	L1
+ 0082 FC9400    	CM	L1
+                ;	RETURNS
+ 0085 C9        	RET
+ 0086 C0        	RNZ
+ 0087 C8        	RZ
+ 0088 D0        	RNC
+ 0089 D8        	RC
+ 008A E0        	RPO
+ 008B E8        	RPE
+ 008C F0        	RP
+ 008D F8        	RM
+                ;	RESTARTS
+ 008E C7        	RST	0
+ 008F FF        	RST	7
+                ;	CONTROL
+ 0090 FB        	EI
+ 0091 F3        	DI
+ 0092 76        	HLT
+ 0093 00        	NOP
+ 0094 00        L1:	NOP
+ 0095           	END

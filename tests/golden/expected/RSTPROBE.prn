@@ -1,0 +1,25 @@
+
+
+ 0000           	ORG	0
+                ;	RST WITH A VALID VECTOR (0..7): BYTE = C7H | (N SHL 3)
+ 0000 C7        	RST	0
+ 0001 CF        	RST	1
+ 0002 D7        	RST	2
+ 0003 DF        	RST	3
+ 0004 E7        	RST	4
+ 0005 EF        	RST	5
+ 0006 F7        	RST	6
+ 0007 FF        	RST	7
+                ;	RST OUT OF RANGE (N >= 8): 2.0 FLAGS V AND EMITS AN
+                ;	ERROR-PATH ARTIFACT BYTE THAT DEPENDS ONLY ON BITS 0 AND 2 OF N
+V0008 56        	RST	8
+V0009 5E        	RST	9
+V000A 56        	RST	10
+V000B 5E        	RST	11
+V000C 76        	RST	12
+V000D 7E        	RST	13
+V000E 76        	RST	14
+V000F 7E        	RST	15
+V0010 56        	RST	16
+V0011 5E        	RST	17
+ 0012           	END
