@@ -14,6 +14,7 @@
  * `asm foo.asm` does the expected thing either way.
  */
 #include "drasm/drasm.h"
+#include "drasm/loadcom.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -190,4 +191,81 @@ void drasm_config_free(drasm_config_t *cfg) {
     cfg->source_path = NULL;
     cfg->hex_path = NULL;
     cfg->prn_path = NULL;
+}
+
+/* --- load — command-line parsing ----------------------------------------
+ *
+ * Two accepted forms, mirroring drasm_parse_args:
+ *   CP/M:    load NAME          -> reads NAME.HEX, writes NAME.COM
+ *   Modern:  load INPUT[.hex] [-o OUT.com]
+ * A bare name (no extension) takes the CP/M form (input .HEX, output .COM).
+ * An input with any extension is opened as given; the default output replaces
+ * the extension with .COM. Drive letters have no meaning on a modern host.
+ */
+static void load_usage(const char *prog) {
+    fprintf(stderr,
+        "usage: %s NAME               (reads NAME.HEX, writes NAME.COM)\n"
+        "   or: %s INPUT[.hex] [-o OUT.com]\n",
+        prog, prog);
+}
+
+int drasm_parse_load_args(int argc, char **argv, drasm_load_config_t *cfg) {
+    const char *prog = (argc > 0) ? argv[0] : "load";
+    const char *positional = NULL;
+    const char *opt_o = NULL;
+
+    memset(cfg, 0, sizeof(*cfg));
+
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "-o") == 0) {
+            if (++i >= argc) { load_usage(prog); return 2; }
+            opt_o = argv[i];
+        } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+            load_usage(prog);
+            return 1;
+        } else if (a[0] == '-' && a[1] != '\0') {
+            fprintf(stderr, "%s: unknown option '%s'\n", prog, a);
+            load_usage(prog);
+            return 2;
+        } else {
+            if (positional) {
+                fprintf(stderr, "%s: multiple input files given\n", prog);
+                return 2;
+            }
+            positional = a;
+        }
+    }
+
+    if (!positional) {
+        load_usage(prog);
+        return 2;
+    }
+
+    const char *ext;
+    size_t ext_len, base_len;
+    base_len = split_ext(positional, &ext, &ext_len);
+    (void)ext;
+
+    /* Input: use the exact spelling when an extension is present, else NAME.HEX. */
+    if (ext_len == 0) {
+        cfg->hex_path = make_path(positional, base_len, ".HEX");
+    } else {
+        cfg->hex_path = xstrdup(positional);
+    }
+    if (!cfg->hex_path) return 2;
+
+    /* Output: -o wins, otherwise base name + .COM. */
+    cfg->com_path = opt_o ? xstrdup(opt_o)
+                          : make_path(positional, base_len, ".COM");
+    if (!cfg->com_path) { free(cfg->hex_path); cfg->hex_path = NULL; return 2; }
+
+    return 0;
+}
+
+void drasm_load_config_free(drasm_load_config_t *cfg) {
+    free(cfg->hex_path);
+    free(cfg->com_path);
+    cfg->hex_path = NULL;
+    cfg->com_path = NULL;
 }

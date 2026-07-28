@@ -87,6 +87,24 @@ class Guest:
         return self.run({"input": line + "\r", "until": "A>",
                          "timeout_ms": timeout_ms}).get("output", "")
 
+    # Files needed to assemble and load: the assembler, the loader, and the
+    # host-bridge R/W plus STAT. Everything else on the stock disk is games and
+    # dev tools that only consume space.
+    _KEEP = {"ASM.COM", "LOAD.COM", "R.COM", "W.COM", "STAT.COM"}
+
+    def free_disk(self):
+        """Erase every file that assembly does not need, freeing the ~18k stock
+        disk to ~270k. Required before regenerating fixtures for large programs
+        (e.g. BYE, REGEN) whose source + .HEX + .PRN do not fit otherwise; the
+        genuine ASM reports OUTPUT FILE WRITE ERROR on a full disk. Erasing the
+        junk changes no fixture: ASM output depends only on the source, and the
+        LOAD output of a contiguous image only on its HEX."""
+        import re
+        out = self.cmd("STAT *.*", timeout_ms=20000)
+        files = set(re.findall(r"A:([A-Z0-9]+\.[A-Z0-9]+)", out))
+        for f in sorted(files - self._KEEP):
+            self.cmd(f"ERA {f}")
+
     def assemble(self, asm_path):
         """Assemble asm_path under CP/M; return (console, hex_bytes, prn_bytes).
 
@@ -119,6 +137,33 @@ class Guest:
         self.cmd(f"ERA {base}.*")
         return console, hex_bytes, prn_bytes
 
+    def load(self, hex_path):
+        """Run LOAD on hex_path under CP/M; return (console, com_bytes).
+
+        Stages the .HEX in the host-bridge sandbox, reads it onto the CP/M disk,
+        runs `LOAD NAME`, and writes the resulting .COM back to the host in
+        binary mode. com_bytes is None when LOAD produced no file.
+        """
+        base = os.path.splitext(os.path.basename(hex_path))[0].upper()[:8]
+        cpm_hex = base + ".HEX"
+        with open(hex_path, "rb") as fh:
+            data = fh.read()
+        with open(os.path.join(self.work, cpm_hex), "wb") as fh:
+            fh.write(data)
+
+        self.cmd(f"R {cpm_hex}")
+        console = self.cmd(f"LOAD {base}", timeout_ms=60000)
+        # Write the .COM back to the host in BINARY mode (no trailing T flag).
+        self.cmd(f"W {base}.COM {base}.COM")
+
+        com_path = os.path.join(self.work, f"{base}.COM")
+        com_bytes = None
+        if os.path.exists(com_path):
+            with open(com_path, "rb") as fh:
+                com_bytes = fh.read()
+        self.cmd(f"ERA {base}.*")
+        return console, com_bytes
+
 
 def check_version():
     with Guest() as g:
@@ -149,6 +194,7 @@ def regen(names):
         print("no matching cases", file=sys.stderr)
         return 1
     with Guest() as g:
+        g.free_disk()  # large cases (BYE, REGEN) do not fit on the stock disk
         for c in cases:
             base = os.path.splitext(c)[0].upper()[:8]
             console, hx, prn = g.assemble(os.path.join(CASES_DIR, c))
@@ -164,18 +210,112 @@ def regen(names):
     return 0
 
 
+def hex_contiguity(hex_bytes):
+    """Classify an Intel HEX image for LOAD golden suitability.
+
+    Returns (ok, reason). A .com fixture is only principled when the real
+    LOAD.COM's output is fully determined by the input -- that is, when the
+    image is a contiguous TPA block. If the HEX leaves a gap between records
+    (a DS reservation, or out-of-order/backward records), LOAD fills the gap
+    from its *uninitialized* 256-byte MBUFF, so those bytes are stale machine
+    RAM, not a function of the input, and differ from any portable loader.
+    Such cases are skipped rather than frozen as byte-exact fixtures. A start
+    address below the TPA (0100H) is an INVERTED LOAD ADDRESS error under LOAD
+    and produces no usable .com.
+    """
+    data = []  # (addr, bytes)
+    for line in hex_bytes.decode("latin-1").splitlines():
+        line = line.strip()
+        if not line.startswith(":"):
+            continue
+        raw = bytes.fromhex(line[1:])
+        ln, addr = raw[0], (raw[1] << 8) | raw[2]
+        if ln == 0:
+            break  # end record
+        data.append((addr, raw[4:4 + ln]))
+    if not data:
+        return False, "empty (no data records)"
+    lo = min(a for a, d in data)
+    hi = max(a + len(d) for a, d in data)
+    if lo < 0x0100:
+        return False, f"start {lo:#06x} below TPA (INVERTED under LOAD)"
+    covered = set()
+    for a, d in data:
+        covered.update(range(a, a + len(d)))
+    gaps = [x for x in range(lo, hi) if x not in covered]
+    if gaps:
+        return False, (f"gap at {gaps[0]:#06x} "
+                       "(real LOAD fills gaps from uninitialized MBUFF)")
+    addrs = [a for a, d in data]
+    if addrs != sorted(addrs):
+        return False, "records out of order (stale-buffer output)"
+    return True, "contiguous TPA image"
+
+
+def check_load():
+    with Guest() as g:
+        out = g.cmd("DIR LOAD.COM")
+        print(out.strip())
+        if "LOAD" not in out or "NO FILE" in out.upper():
+            print("!! LOAD.COM is not present on the disk", file=sys.stderr)
+            return 1
+        print("OK: LOAD.COM is present")
+        return 0
+
+
+def regen_load(names):
+    """Regenerate expected/*.com by running the real LOAD.COM on every
+    expected/*.hex fixture (the HEX the golden ASM already produced)."""
+    os.makedirs(EXPECTED_DIR, exist_ok=True)
+    bases = sorted(os.path.splitext(f)[0] for f in os.listdir(EXPECTED_DIR)
+                   if f.lower().endswith(".hex"))
+    if names:
+        want = {n.lower() for n in names}
+        bases = [b for b in bases if b.lower() in want]
+    if not bases:
+        print("no matching .hex fixtures", file=sys.stderr)
+        return 1
+    with Guest() as g:
+        g.free_disk()  # keep parity with regen(); harmless for small images
+        for base in bases:
+            hex_path = os.path.join(EXPECTED_DIR, base + ".hex")
+            with open(hex_path, "rb") as fh:
+                ok, reason = hex_contiguity(fh.read())
+            if not ok:
+                print(f"skip {base}: {reason}")
+                continue
+            console, com = g.load(hex_path)
+            if com is None:
+                print(f"!! {base}: LOAD produced no .COM\n{console}",
+                      file=sys.stderr)
+                continue
+            out = os.path.join(EXPECTED_DIR, base + ".com")
+            with open(out, "wb") as fh:
+                fh.write(com)
+            print(f"wrote {os.path.relpath(out, HERE)} ({len(com)} bytes)")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--regen", action="store_true",
                     help="regenerate expected/ fixtures from ASM.COM")
     ap.add_argument("--check", action="store_true",
                     help="verify the disk's ASM.COM is VER 2.0")
+    ap.add_argument("--regen-load", dest="regen_load", action="store_true",
+                    help="regenerate expected/*.com from the real LOAD.COM")
+    ap.add_argument("--check-load", dest="check_load", action="store_true",
+                    help="verify LOAD.COM is present on the disk")
     ap.add_argument("names", nargs="*", help="case names to regenerate")
     args = ap.parse_args()
     if args.check:
         return check_version()
+    if args.check_load:
+        return check_load()
     if args.regen:
         return regen(args.names)
+    if args.regen_load:
+        return regen_load(args.names)
     ap.print_help()
     return 0
 

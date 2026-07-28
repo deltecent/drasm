@@ -95,3 +95,48 @@ void drasm_print_footer(FILE *out, uint16_t next_addr,
     /* Line 3: normal-completion message (EORHC prints ENDA). */
     fprintf(out, "END OF ASSEMBLY\n");
 }
+
+/* --- LOAD utility messages (DRI LOAD.PLM, verbatim) ---------------------- */
+
+static const char *const LOAD_MSG[] = {
+    [DRASM_LOAD_MSG_CANNOT_OPEN]  = "CANNOT OPEN SOURCE",
+    [DRASM_LOAD_MSG_NO_DIR_SPACE] = "NO MORE DIRECTORY SPACE",
+    [DRASM_LOAD_MSG_CANNOT_CLOSE] = "CANNOT CLOSE FILE",
+    [DRASM_LOAD_MSG_INVERTED]     = "INVERTED LOAD ADDRESS",
+    [DRASM_LOAD_MSG_DISK_WRITE]   = "DISK WRITE",
+    [DRASM_LOAD_MSG_DISK_READ]    = "DISK READ",
+    [DRASM_LOAD_MSG_INVALID_HEX]  = "INVALID HEX DIGIT",
+    [DRASM_LOAD_MSG_CHECKSUM]     = "CHECK SUM ERROR ", /* trailing space is DRI's */
+};
+
+const char *drasm_load_message(drasm_load_msg_t which)
+{
+    return LOAD_MSG[which];
+}
+
+void drasm_load_print_error(FILE *out, drasm_load_msg_t which,
+                            uint16_t load_addr)
+{
+    /* PERROR: "ERROR: <msg>, LOAD ADDRESS <hhhh>" (PRINT prepends CRLF on CP/M;
+     * on a modern console we drop the leading blank line). */
+    fprintf(out, "ERROR: %s, LOAD ADDRESS %04X\n", LOAD_MSG[which], load_addr);
+}
+
+void drasm_load_print_diagnose(FILE *out, drasm_load_msg_t which,
+                               uint16_t load_addr, uint16_t err_addr,
+                               const uint8_t *image)
+{
+    /* DIAGNOSE: message, then the two addresses, then a hex dump of the bytes
+     * accepted for the failing record. Addresses are 4 hex, bytes 2 hex, 16 to
+     * a line each prefixed by its address (LOAD's NEWLINE). */
+    fprintf(out, "%s\n", LOAD_MSG[which]);
+    fprintf(out, "LOAD  ADDRESS %04X\n", load_addr);
+    fprintf(out, "ERROR ADDRESS %04X\n", err_addr);
+    fprintf(out, "BYTES READ:\n");
+    for (uint16_t a = load_addr; a < err_addr; a++) {
+        if (a == load_addr || (a & 0x0F) == 0)
+            fprintf(out, "%s%04X: ", (a == load_addr) ? "" : "\n", a);
+        fprintf(out, "%02X ", image[a]);
+    }
+    fprintf(out, "\n");
+}

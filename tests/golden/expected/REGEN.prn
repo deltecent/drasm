@@ -1,0 +1,598 @@
+
+
+                ;
+                ; REGEN.ASM  vers 1.0  August 22, 1979
+                ;
+                ; By	Bryan G. Moore
+                ;	Design Technology
+                ;	4888-H Ronson Court
+                ;	San Diego, CA 92111
+                ;
+                ; The program is used to  correct the  format on Single  Density
+                ; IBM 3740 compatible diskettes. Attempts to use other diskettes
+                ; will probably result in an error message.  For complete infor-
+                ; mation on the  design and  operation of this program, refer to
+                ; the file "REGEN.DOC".
+                ;
+                ; Regardless of the  CPU speed, this program  requires about two
+                ; minutes per diskette to execute.
+                ;
+ 000A =         VERNUM	EQU	10	;Version number * 10
+ 0000 =         EXIDY	EQU	0	;0 = Standard, -1 = EXIDY
+ E000           	ORG	0E000H	;Standard location
+                	IF	EXIDY	;Test EXIDY flag
+                	ORG	0D000H	;Exidy location
+                	ENDIF		;End conditional
+                ;
+                ; Disk Jockey 2D Port addresses and key memory locations
+                ; The "$" represents the ORIGIN address.
+                ;
+ E3F9 =         DCREG	EQU	$+3F9H	;Drive Command register
+ E3FA =         DRVREG	EQU	$+3FAH	;Drive select register
+ E3FC =         CMDREG	EQU	$+3FCH	;Controller Command register
+ E3FD =         TRKREG	EQU	$+3FDH	;Controller Track register
+ E3FE =         SECREG	EQU	$+3FEH	;Controller Sector register
+ E3FF =         DATREG	EQU	$+3FFH	;Data register
+ E3F9 =         DSTAT	EQU	DCREG	;Drive status register
+ E3FC =         STATUS	EQU	CMDREG	;Controller Status register
+ E6F4 =         CDISK	EQU	$+6F4H	;Current selected disk
+ E021 =         USTAT	EQU	$+21H	;Address of Uart status routine
+                ;
+                ; Disk Jockey 2D Command Port values
+                ;
+ 0001 =         SDHDLD	EQU	1	;Single Density "Head Load"
+ 0018 =         UNLOAD	EQU	30Q	;Unload head command
+ 0009 =         RESTOR	EQU	11Q	;Home to track 0 command
+ 0059 =         SICMD	EQU	131Q	;Step IN command (Update Track register)
+ 0080 =         RSEC	EQU	200Q	;Read single Sector command
+ 00A0 =         WSEC	EQU	240Q	;Write single Sector command
+ 00E4 =         RTCMD	EQU	344Q	;Read track command
+ 00F4 =         WTCMD	EQU	364Q	;Write track command
+ 00D0 =         IMMIRQ	EQU	320Q	;Wait state release control
+                ;
+                ; Controller sense bits
+                ;
+ 0010 =         INDEX	EQU	20Q	;Index mark
+ 0020 =         READY	EQU	40Q	;Drive ready sense
+ 0004 =         TRKZRO	EQU	4	;Track 0 sensor
+ 0040 =         WPROT	EQU	100Q	;Write protected
+                ;
+                ; ASCII Characters used
+                ;
+ 000D =         CR	EQU	15Q	;Carriage return
+ 000A =         LF	EQU	12Q	;Line feed
+ 0003 =         CTLC	EQU	3	;Abort character
+                ;
+ 0100           	ORG	100H	;CP/M version
+ 0100 C31701    	JMP	BEGIN	;Skip Console interactives
+                ;
+                ; System - dependent subroutines
+                ; The current versions below are for the CP/M operating
+                ; system.
+                ;
+                ; SENDM prints a buffer starting at H,L and terminated by a
+                ;	dollar sign (24 Hex).
+                ;
+                ; CONIN Fetches a console character in the accumulator and
+                ;	echoes it to the console output.
+                ;
+ 0005 =         BDOS	EQU	0005H	;CP/M entry point
+ 0000 =         REBOOT	EQU	0	;Warm start entry point
+                ;
+ 0103 0E09      SENDM	MVI	C,9	;CP/M Buffer Print function
+ 0105 EB        	XCHG		;Place the pointer
+ 0106 C30500    	JMP	BDOS	;Print and return later
+                ;
+ 0109 0E01      CONIN	MVI	C,1	;CP/M Fetch console character
+ 010B CD0500    	CALL	BDOS	;  and echo it to console
+ 010E FE61      	CPI	'A'+' '	;Test for lower case
+ 0110 D8        	RC		;Done if not
+ 0111 FE7B      	CPI	'Z'+' '+1  ;Upper limit
+ 0113 D0        	RNC		;Done if not lower case
+ 0114 D620      	SUI	' '	;Else convert to upper case
+ 0116 C9        	RET		;Return
+                ;
+ 0117 31C306    BEGIN	LXI	SP,STACK	;Stack pointer
+ 011A 2A22E0    	LHLD	USTAT+1		;Get address of 2D Uart status routine
+ 011D 23        	INX	H		;Bump to load address
+ 011E 7E        	MOV	A,M
+ 011F 327F01    	STA	L01+1		;Self modify the rest of the program 
+ 0122 EE03      	XRI	3		;	to work with Disk Jockey 2D
+ 0124 328401    	STA	L02+1		;	Revision 0,1,2 (not released),3,4
+ 0127 32E702    	STA	L03+1
+ 012A 322203    	STA	L04+1
+ 012D 328F01    	STA	L05+1
+ 0130 32A601    	STA	L06+1
+ 0133 32E403    	STA	L07+1
+ 0136 32EC03    	STA	L08+1
+ 0139 214104    	LXI	H,PROMPT	;Sign-on
+ 013C CD0301    	CALL	SENDM		;To console
+                ;
+                ; Formatting loop - Get desired destination disk drive
+                ; Loop to START unless all parameters are valid
+                ;
+ 013F 31C306    START	LXI	SP,STACK	;Stack pointer
+ 0142 218C04    	LXI	H,DMESSG	;Prompt the user to select
+ 0145 CD0301    	CALL	SENDM		;  the destination drive
+ 0148 CD0901    	CALL	CONIN		;Read the console character
+ 014B FE03      	CPI	CTLC		;Abort ?
+ 014D CA0000    	JZ	REBOOT		;Yes - reboot system
+ 0150 D641      	SUI	'A'		;Subtract ASCII bias
+ 0152 DA3F01    	JC	START		;Invalid input
+ 0155 FE04      	CPI	4		;Upper limit
+ 0157 F23F01    	JP	START		;Invalid input
+ 015A 32F4E6    	STA	CDISK		;Save the drive name for later
+ 015D 21AB04    	LXI	H,SMESSG	;Prompt the user to
+ 0160 CD0301    	CALL	SENDM		;  mount the diskette
+ 0163 CD0901    	CALL	CONIN		;Read console
+ 0166 FE0D      	CPI	CR		;Was it a carriage return ?
+ 0168 CA7301    	JZ	REGEN		;Yes - jump
+ 016B FE03      	CPI	CTLC		;Abort character ?
+ 016D CA0000    	JZ	0		;Yes - reboot system
+ 0170 C33F01    	JMP	START		;Ignore anything else
+                ;
+ 0173 3AF4E6    REGEN	LDA	CDISK		;Get selected disk
+ 0176 4F        	MOV	C,A		;Save in C register
+ 0177 3E7F      	MVI	A,177Q		;Set all but MSB
+ 0179 07        QLOOP	RLC			;Shift from LSB to MSB
+ 017A 0D        	DCR	C		;Loop until bit pattern formed
+ 017B F27901    	JP	QLOOP		;  for the drive select register
+ 017E =         L01	EQU	$
+ 017E 32FAE3    	STA	DRVREG		;Select drive
+ 0181 3E01      	MVI	A,SDHDLD	;Single density
+ 0183 =         L02	EQU	$
+ 0183 32F9E3    	STA	DCREG		;Load head
+ 0186 3ED0      	MVI	A,IMMIRQ	;Reset "Interrupt" control
+ 0188 32FCE3    	STA	CMDREG		;Clear any commands in progress
+ 018B 110000    	LXI	D,0		;Wait for index hole
+ 018E =         L05	EQU	$
+ 018E 3AF9E3    IXLOOP	LDA	DSTAT		;Load drive status
+ 0191 E610      	ANI	INDEX		;Extract index hole
+ 0193 CAA501    	JZ	IXGOOD		;Exit if hole found
+ 0196 1B        	DCX	D		;Hit timer
+ 0197 7A        	MOV	A,D		;  and test
+ 0198 B3        	ORA	E		;  for 0
+ 0199 C28E01    	JNZ	IXLOOP		;Loop if more time to go
+ 019C 214A05    NOTRDY	LXI	H,NMESSG	;Assume drive not ready
+ 019F CD0301    	CALL	SENDM
+ 01A2 C33F01    	JMP	START		;Start over
+                ;
+ 01A5 =         L06	EQU	$
+ 01A5 3AF9E3    IXGOOD	LDA	DSTAT		;Load drive status
+ 01A8 E620      	ANI	READY		;Extract drive ready
+ 01AA C29C01    	JNZ	NOTRDY		;Exit if not
+ 01AD 3E09      	MVI	A,RESTOR	;Home to track 0 command
+ 01AF 32FCE3    	STA	CMDREG		;Restore and re-calibrate drive
+ 01B2 3AFCE3    WTKZRO	LDA	STATUS		;Load drive status
+ 01B5 E604      	ANI	TRKZRO		;Extract track 0 sensor
+ 01B7 CAB201    	JZ	WTKZRO		;Loop until home
+ 01BA 3AFCE3    	LDA	STATUS		;Load diskette status register
+ 01BD E640      	ANI	WPROT		;Extract write protected status
+ 01BF 212C05    	LXI	H,WMESSG	;Write protected message
+ 01C2 C29F01    	JNZ	NOTRDY+3	;Jump if diskette is protected
+ 01C5 215C05    	LXI	H,PMESSG	;Inform operator that the
+ 01C8 CD0301    	CALL	SENDM		;  reformatting is in progress
+ 01CB AF        	XRA	A		;Initialize track number
+ 01CC 326306    	STA	TKNO		;Start with track 0
+ 01CF 3E0A      	MVI	A,10		;Reset read retry
+ 01D1 326106    	STA	TRCNT		;  counter to 10
+ 01D4 CDDA03    DLOOP:	CALL	WNBUSY		;Wait until not busy
+ 01D7 11FFE3    	LXI	D,DATREG	;Pointer acts as Data Register
+ 01DA 210007    	LXI	H,TKBUF		;Track buffer
+ 01DD 0E18      	MVI	C,24		;C is page count
+ 01DF 3EE4      	MVI	A,RTCMD		;Read Track command
+ 01E1 32FCE3    	STA	CMDREG		;Setup controller
+ 01E4 1A        DATIN:	LDAX	D		;Load a data byte
+ 01E5 77        	MOV	M,A		;Store in memory
+ 01E6 2C        	INR	L		;Bump pointer / counter
+ 01E7 C2E401    	JNZ	DATIN		;Get next byte
+ 01EA 24        	INR	H		;Bump high order
+ 01EB 0D        	DCR	C		;Hit page count
+ 01EC C2E401    	JNZ	DATIN		;Loop til track read in
+                ;
+                ; Scan track for Sector Address Mark (FE Hex)
+                ; Since this value is not always read properly using the Read
+                ; Track command, this search assumes the high four bits of the
+                ; Sector Address Mark are ones.
+                ;
+ 01EF 216706    	LXI	H,SECTB	;Initialize sector data pointer table
+ 01F2 226506    	SHLD	SECIX	;  to first sector
+ 01F5 210007    	LXI	H,TKBUF	;Initial Track buffer pointer
+ 01F8 3E01      	MVI	A,1	;Initial sector number (1)
+ 01FA 326406    	STA	SECNO	;Save sector number
+ 01FD 01FE00    SLOOP:	LXI	B,0FEH	;Give up after 256 bytes
+ 0200 CDF403    	CALL	SEARC	;Search for Sector Address mark
+ 0203 110400    	LXI	D,4	;Field byte count
+ 0206 CD0304    	CALL	SETCRC	;Evaluate CRC status
+ 0209 23        	INX	H	;Offset to track number
+ 020A C2FD01    	JNZ	SLOOP	;Error - Continue Sector mark search
+ 020D 3A6306    	LDA	TKNO	;Get current track
+ 0210 BE        	CMP	M	;Compare with memory image
+ 0211 C24303    	JNZ	TERR	;Illegal track number
+ 0214 23        	INX	H	;Next byte must be 0
+ 0215 7E        	MOV	A,M	;Is it a zero ?
+ 0216 B7        	ORA	A
+ 0217 C24303    	JNZ	TERR	;No - jump
+ 021A 23        	INX	H	;Sector number
+ 021B 3A6406    	LDA	SECNO	;Get current sector number
+ 021E BE        	CMP	M	;Correct sector ?
+ 021F C24303    	JNZ	TERR	;No - jump
+ 0222 23        	INX	H	;Next byte
+ 0223 7E        	MOV	A,M	;  must also be
+ 0224 B7        	ORA	A	;  a zero
+ 0225 C24303    	JNZ	TERR	;Not a zero - jump
+ 0228 23        	INX	H	;Skip CRC word
+ 0229 23        	INX	H
+ 022A 01FB00    SC1:	LXI	B,0FBH	;Search pattern and retry
+ 022D CDF403    	CALL	SEARC	;Search for mark
+ 0230 118000    	LXI	D,128	;Sector length (including Data Mark)
+ 0233 CD0304    	CALL	SETCRC	;Get the CRC status
+ 0236 23        	INX	H	;Offset pointer to data
+ 0237 C22A02    	JNZ	SC1	;Error - continue search
+ 023A D5        	PUSH	D	;Save pointer to last CRC byte
+ 023B EB        	XCHG		;Flip Data address into D,E
+ 023C 2A6506    	LHLD	SECIX	;Get sector pointer index
+ 023F 73        	MOV	M,E	;Store the
+ 0240 23        	INX	H	;  new sector
+ 0241 72        	MOV	M,D	;  data address
+ 0242 23        	INX	H	;Point to next address storage
+ 0243 226506    	SHLD	SECIX	;Save sector index
+ 0246 D1        	POP	D	;Restore pointer to last CRC byte
+ 0247 13        	INX	D	;Bump to next raw data byte
+ 0248 216406    	LXI	H,SECNO	;Point to the sector number
+ 024B 34        	INR	M	;  and bump to next sector
+ 024C 7E        	MOV	A,M	;Get this number
+ 024D EB        	XCHG		;Flip data pointer back to HL
+ 024E FE1B      	CPI	27	;More sectors to go ?
+ 0250 DAFD01    	JC	SLOOP	;Yes - jump
+ 0253 2A6506    	LHLD	SECIX	;Get sector data address index
+ 0256 2B        	DCX	H	;To last high order
+ 0257 56        	MOV	D,M
+ 0258 2B        	DCX	H	;Low order
+ 0259 5E        	MOV	E,M	;Load the start address
+ 025A 218200    	LXI	H,130	;Sector length + CRC word
+ 025D 19        	DAD	D	;Compute last address used
+ 025E 1101E1    	LXI	D,-NBUF	;Negative of last track buffer address
+ 0261 19        	DAD	D	;Is sector data address out of bounds ?
+ 0262 DA4303    	JC	TERR	;Yes - jump
+ 0265 3E0A      	MVI	A,10	;Reset some counters
+ 0267 326106    	STA	TRCNT	;Reset track read error counter
+ 026A 326206    	STA	RWCNT	;Reset the Re-Write counter
+ 026D CDDA03    	CALL	WNBUSY	;Wait for controller ready
+ 0270 CD5003    REWRT:	CALL	TRACK	;Write the IBM 3740 format to the disk
+ 0273 216706    	LXI	H,SECTB	;Point to Sector Data address table
+ 0276 226506    	SHLD	SECIX	;Initialize index value
+ 0279 3E01      	MVI	A,1	;Initialize sector number
+ 027B 326406    	STA	SECNO
+ 027E CDDA03    TWLOOP:	CALL	WNBUSY	;Wait for Controller Ready
+ 0281 3A6406    	LDA	SECNO	;Fetch sector number
+ 0284 32FEE3    	STA	SECREG	;Send to controller
+ 0287 2A6506    	LHLD	SECIX	;Get sector address index
+ 028A 5E        	MOV	E,M	;Load the next dma address
+ 028B 23        	INX	H
+ 028C 56        	MOV	D,M	;High order
+ 028D 23        	INX	H
+ 028E 226506    	SHLD	SECIX	;Save for next loop
+ 0291 21FFE3    	LXI	H,DATREG;Controller data register
+ 0294 3EA0      	MVI	A,WSEC	;Write Sector command
+ 0296 32FCE3    	STA	CMDREG	;Start controller
+ 0299 0E80      	MVI	C,128	;Bytes in a sector
+ 029B 1A        WLOOP:	LDAX	D	;Get source byte from memory
+ 029C 77        	MOV	M,A	;Write the data to the controller
+ 029D 13        	INX	D	;Next data byte
+ 029E 0D        	DCR	C	;Hit data byte count
+ 029F C29B02    	JNZ	WLOOP	;Loop until data written
+ 02A2 216406    	LXI	H,SECNO	;Point to the sector number
+ 02A5 34        	INR	M	;Increment to next
+ 02A6 7E        	MOV	A,M	;Load the value
+ 02A7 FE1B      	CPI	27	;More sectors to write ?
+ 02A9 DA7E02    	JC	TWLOOP	;Yes - jump
+                ;
+                ; Read the track back. Ignore the data, but verify the CRC
+                ; status from the Disk Jockey 1791.
+                ;
+ 02AC CDDA03    	CALL	WNBUSY		;Wait until not busy
+ 02AF CDE303    	CALL	WINDEX		;Wait for index hole
+ 02B2 21FFE3    	LXI	H,DATREG	;Data register pointer
+ 02B5 3E01      	MVI	A,1		;Initialize the
+ 02B7 32FEE3    RTL1:	STA	SECREG		;  sector number
+ 02BA 0E80      	MVI	C,128		;Bytes in a sector
+ 02BC 3E80      	MVI	A,RSEC		;Read Sector command
+ 02BE 32FCE3    	STA	CMDREG		;Start controller
+ 02C1 7E        RTLOOP:	MOV	A,M		;Read a byte
+ 02C2 0D        	DCR	C		;Done this sector ?
+ 02C3 C2C102    	JNZ	RTLOOP		;No - Loop until sector is read
+ 02C6 CDDA03    	CALL	WNBUSY		;Wait until not busy
+ 02C9 3AFCE3    	LDA	STATUS		;Load controller status
+ 02CC E69C      	ANI	9CH		;Extract Not Ready, Not Found,
+                				;  CRC Error, Lost Data
+ 02CE C21203    	JNZ	RWERR		;Go re-write if error
+ 02D1 3AFEE3    	LDA	SECREG		;Load sector register
+ 02D4 3C        	INR	A		;Next sector
+ 02D5 FE1B      	CPI	27		;More sectors to do ?
+ 02D7 DAB702    	JC	RTL1		;Yes - Loop
+ 02DA 216306    	LXI	H,TKNO		;Point to Track number
+ 02DD 34        	INR	M		;Bump it
+ 02DE 7E        	MOV	A,M		;Get next track number
+ 02DF FE4D      	CPI	77		;Is re-formatting complete ?
+ 02E1 DAFF02    	JC	TKSTEP		;No - do next track
+ 02E4 3E18      	MVI	A,UNLOAD	;Unload the head using the
+ 02E6 32F9E3    L03	STA	DCREG		;  Drive Command register
+ 02E9 21F304    DONE:	LXI	H,FMESSG	;Send completion
+ 02EC CD0301    	CALL	SENDM		;  message to console
+ 02EF CD0901    	CALL	CONIN		;Get a character
+ 02F2 FE42      	CPI	'B'		;Re-boot ?
+ 02F4 CA0000    	JZ	REBOOT		;Yes - jump
+ 02F7 FE52      	CPI	'R'		;More Re-formatting ?
+ 02F9 CA3F01    	JZ	START		;Yes - jump
+ 02FC C3E902    	JMP	DONE		;Ignore anything else
+                ;
+                ; Step to next track
+                ;
+ 02FF 3E59      TKSTEP	MVI	A,SICMD		;Step in 1 track
+ 0301 32FCE3    	STA	CMDREG
+ 0304 3AFCE3    WBUSY	LDA	STATUS		;Wait for controller to acknowledge
+ 0307 E601      	ANI	1		;Test BUSY status
+ 0309 CA0403    	JZ	WBUSY		;Loop until it acknowledged
+ 030C CDDA03    	CALL	WNBUSY		;Wait until controller not busy
+ 030F C3D401    	JMP	DLOOP		;Go do the next track
+                ;
+                ; Re-write error, track did not verify
+                ; Bump counter, then flag permanent error
+                ;
+ 0312 216206    RWERR:	LXI	H,RWCNT	;Point to Track Verify Retry counter
+ 0315 35        	DCR	M	;Decrement it
+ 0316 C27002    	JNZ	REWRT	;Go re-write if not expired
+ 0319 21D005    	LXI	H,VMSG	;Permanent verify error
+                ;
+                ; Permanent error common routine
+                ; No error codes determined yet
+                ; Unload head, then abort
+                ;
+ 031C CD0301    PERR:	CALL	SENDM		;Print the error message
+ 031F 3E18      	MVI	A,UNLOAD	;Let the head go
+ 0321 32F9E3    L04	STA	DCREG		;Drive Control register
+ 0324 3AFDE3    	LDA	TRKREG		;Get current track number
+ 0327 2E2F      	MVI	L,'0'-1		;L is one less than 0
+ 0329 2C        PER1:	INR	L		;Bump digit value
+ 032A D60A      	SUI	10		;Hit tens digit count
+ 032C D22903    	JNC	PER1		;Loop til C = ASCII tens digit
+ 032F C63A      	ADI	'0'+10		;Restore + ASCII bias for units
+ 0331 67        	MOV	H,A		;Place units digit
+ 0332 7D        	MOV	A,L		;Get the tens digit
+ 0333 FE30      	CPI	'0'		;Is it an ASCII 0 ?
+ 0335 C23A03    	JNZ	PER2		;No - use it
+ 0338 2E20      	MVI	L,' '		;Else make it a space
+ 033A 224F06    PER2:	SHLD	TDSPLY		;Save track number display
+ 033D 213506    	LXI	H,RETMSG	;Prompt to press return
+ 0340 C3EC02    	JMP	DONE+3		;Treat as if done
+                ;
+                ; Track read error - decrement counter and try again
+                ;
+ 0343 216106    TERR:	LXI	H,TRCNT		;Point to the track read counter
+ 0346 35        	DCR	M		;Have we tried too many times ?
+ 0347 C2D401    	JNZ	DLOOP		;No - try again
+ 034A 217905    	LXI	H,TMESSG	;Track read message
+ 034D C31C03    	JMP	PERR		;Continue error routine
+                ;
+                ; Format track in single density
+                ; Writes in 1791 compatible IBM 3740 format
+                ; 26 consecutive sectors per track, 128 byte sectors
+                ; 77 tracks
+                ;
+ 0350 21FFE3    TRACK	LXI	H,DATREG	;HL is pointer to data register
+ 0353 3A6306    	LDA	TKNO		;Get track number
+ 0356 57        	MOV	D,A		;Copy to D register
+ 0357 1E01      	MVI	E,1		;Sector counter
+ 0359 3EF4      	MVI	A,WTCMD		;Send the Write Track
+ 035B 32FCE3    	STA	CMDREG		;  command to the controller
+ 035E 0128FF    	LXI	B,0FF28H	;Write 40 leading FF's
+ 0361 70        SILP1	MOV	M,B		;Write a value
+ 0362 0D        	DCR	C		;Hit the counter
+ 0363 C26103    	JNZ	SILP1		;Loop until bytes written
+ 0366 010600    	LXI	B,6		;Write 6 leading 0's
+ 0369 70        SILP2	MOV	M,B
+ 036A 0D        	DCR	C
+ 036B C26903    	JNZ	SILP2
+ 036E 36FC      	MVI	M,0FCH		;Track Index mark
+ 0370 011AFF    	LXI	B,0FF1AH	;Write 26 FF's
+ 0373 70        SILP3	MOV	M,B
+ 0374 0D        	DCR	C
+ 0375 C27303    	JNZ	SILP3
+                ;
+                ; Sector Loop - writes 6 leading zeroes, sector header mark,
+                ; track number, zero, sector number, 0 (single density),
+                ; sector header checksum, 11 FF's (spacing), 6 zeroes, sector
+                ; data mark, 128 E5's (IBM format), sector data checksum, 
+                ; and 27 FF's of sector trailer.
+                ;
+ 0378 010600    SLOOPS	LXI	B,6		;6 leading zeroes before sector mark
+ 037B 70        SILP4	MOV	M,B
+ 037C 0D        	DCR	C
+ 037D C27B03    	JNZ	SILP4
+ 0380 36FE      	MVI	M,0FEH		;Sector Header mark
+ 0382 72        	MOV	M,D		;Write track number
+ 0383 3600      	MVI	M,0		;Space with 0
+ 0385 73        	MOV	M,E		;Write sector number
+ 0386 3600      	MVI	M,0		;Write 0 for Single Density
+ 0388 36F7      	MVI	M,0F7H		;Command to write checksum
+ 038A 1C        	INR	E		;Bump sector counter
+ 038B 010BFF    	LXI	B,0FF0BH	;Write 11 FF's
+ 038E 70        SILP5	MOV	M,B
+ 038F 0D        	DCR	C
+ 0390 C28E03    	JNZ	SILP5
+ 0393 010600    	LXI	B,6		;6 leading zeroes before data mark
+ 0396 70        SILP6	MOV	M,B
+ 0397 0D        	DCR	C
+ 0398 C29603    	JNZ	SILP6
+ 039B 36FB      	MVI	M,0FBH		;Data mark
+ 039D 0120E5    	LXI	B,0E520H	;Write the IBM format data
+ 03A0 70        SILP7	MOV	M,B
+ 03A1 0D        	DCR	C
+ 03A2 C2A003    	JNZ	SILP7
+ 03A5 0E20      	MVI	C,20H		;32 more bytes
+ 03A7 70        SILP8	MOV	M,B
+ 03A8 0D        	DCR	C
+ 03A9 C2A703    	JNZ	SILP8
+ 03AC 0E20      	MVI	C,20H		;32 more bytes
+ 03AE 70        SILP9	MOV	M,B
+ 03AF 0D        	DCR	C
+ 03B0 C2AE03    	JNZ	SILP9
+ 03B3 0E20      	MVI	C,20H		;32 more bytes
+ 03B5 70        SILPA	MOV	M,B
+ 03B6 0D        	DCR	C
+ 03B7 C2B503    	JNZ	SILPA
+ 03BA 36F7      	MVI	M,0F7H		;Command to write checksum
+ 03BC 3E1B      	MVI	A,27		;Load accumulator for later
+ 03BE 011BFF    	LXI	B,0FF1BH	;Write 27 trailing FF's
+ 03C1 70        SILPB	MOV	M,B
+ 03C2 0D        	DCR	C
+ 03C3 C2C103    	JNZ	SILPB
+ 03C6 BB        	CMP	E		;Done this track ?
+ 03C7 C27803    	JNZ	SLOOPS		;No - loop
+                ;
+                ; End sector loop
+                ;
+ 03CA 70        SILPC	MOV	M,B		;Write lots more FF's
+ 03CB 0D        	DCR	C
+ 03CC C2CA03    	JNZ	SILPC
+ 03CF 70        SILPD	MOV	M,B		;More FF's
+ 03D0 0D        	DCR	C
+ 03D1 C2CF03    	JNZ	SILPD
+ 03D4 70        SILPE	MOV	M,B		;More FF's
+ 03D5 0D        	DCR	C
+ 03D6 C2D403    	JNZ	SILPE
+ 03D9 C9        	RET			;Return
+                ;
+                ; Wait until drive not busy
+                ;
+ 03DA 3AFCE3    WNBUSY	LDA	CMDREG		;Wait for controller to accomplish
+ 03DD E601      	ANI	1
+ 03DF C2DA03    	JNZ	WNBUSY		;Loop until it does
+ 03E2 C9        	RET			;Return when Ready
+                ;
+                ; Wait for index hole to go by
+                ;
+ 03E3 =         L07	EQU	$
+ 03E3 3AF9E3    WINDEX	LDA	DSTAT		;Get disk status
+ 03E6 E610      	ANI	INDEX		;Extract index hole
+ 03E8 C2E303    	JNZ	WINDEX		;  and wait for it
+ 03EB =         L08	EQU	$
+ 03EB 3AF9E3    WIXHI	LDA	DSTAT		;Load disk status
+ 03EE E610      	ANI	INDEX		;Extract index hole
+ 03F0 CAEB03    	JZ	WIXHI		;Wait for it to go away
+ 03F3 C9        	RET			;Return
+                ;
+                ; Search up to (B) bytes at HL for pattern represented
+                ; by (C). Assumes upper 4 bits are 1s. Exit to TERR if
+                ; byte not found.
+                ;
+ 03F4 7E        SEARC:	MOV	A,M	;Load a byte
+ 03F5 F6F0      	ORI	0F0H	;Turn on upper nibble
+ 03F7 77        	MOV	M,A	;Save in memory
+ 03F8 B9        	CMP	C	;Match ?
+ 03F9 C8        	RZ		;Yes - Return
+ 03FA 23        	INX	H	;Bump data pointer
+ 03FB 05        	DCR	B	;Hit byte search count
+ 03FC C2F403    	JNZ	SEARC	;Loop til search complete
+ 03FF F1        	POP	PSW	;Clear stack
+ 0400 C34303    	JMP	TERR	;Go to error routine
+                ;
+                ; Checksum checker
+                ; Adapted from the Disk Jockey I Shugart Firmware
+                ; Performs the Cyclic Redundancy Check (CRC)
+                ; The polynomial is G(X) = X^16 + X^12 + X^5 + 1.
+                ;
+                ; Entry SETCRC - Pointer to data block in HL,
+                ;	Field length (in bytes) - 1 in D,E
+                ;	Verify checksum at end of block
+                ; Return with Z set if match
+                ;
+ 0403 E5        SETCRC:	PUSH	H	;Save start address pointer
+ 0404 EB        	XCHG		;Flip start addr to DE
+ 0405 19        	DAD	D	;HL points to last byte
+ 0406 EB        	XCHG		;Swap back again
+ 0407 01FFFF    CRECH:	LXI	B,-1	;Initial value per formula
+ 040A D5        	PUSH	D	;Save terminating pointer
+ 040B 7E        	MOV	A,M
+ 040C A9        	XRA	C
+ 040D 57        	MOV	D,A
+ 040E 0F        	RRC
+ 040F 0F        	RRC
+ 0410 0F        	RRC
+ 0411 0F        	RRC
+ 0412 E60F      	ANI	0FH
+ 0414 AA        	XRA	D
+ 0415 5F        	MOV	E,A
+ 0416 0F        	RRC
+ 0417 0F        	RRC
+ 0418 0F        	RRC
+ 0419 57        	MOV	D,A
+ 041A E61F      	ANI	1FH
+ 041C A8        	XRA	B
+ 041D 4F        	MOV	C,A
+ 041E 7A        	MOV	A,D
+ 041F E6E0      	ANI	0E0H
+ 0421 AB        	XRA	E
+ 0422 47        	MOV	B,A		;Update high order CRC word
+ 0423 7A        	MOV	A,D
+ 0424 0F        	RRC
+ 0425 E6F0      	ANI	0F0H
+ 0427 A9        	XRA	C
+ 0428 4F        	MOV	C,A		;Save low order CRC word
+ 0429 23        	INX	H		;Bump pointer to next data byte
+ 042A D1        	POP	D		;Restore terminating pointer
+ 042B 7A        	MOV	A,D		;Get high order
+ 042C BC        	CMP	H		;Test for done CRECH
+ 042D DA3804    	JC	CREC1		;Done - Test CRC and set flags
+ 0430 C20A04    	JNZ	CRECH+3		;Continue - next data byte
+ 0433 7B        	MOV	A,E		;Get low order and
+ 0434 BD        	CMP	L		;  test terminating pointer
+ 0435 D20A04    	JNC	CRECH+3		;Loop if more bytes to scan
+ 0438 EB        CREC1:	XCHG			;Swap CRC word pointer to D,E
+ 0439 E1        	POP	H		;Restore data start address pointer
+ 043A 1A        	LDAX	D		;Test low order
+ 043B B9        	CMP	C		;Clear Z flag if no match
+ 043C 13        	INX	D		;Next byte
+ 043D C0        	RNZ			;Done if error
+ 043E 1A        	LDAX	D		;High order
+ 043F B8        	CMP	B		;Set flags and
+ 0440 C9        	RET			;Return
+                ;
+                ; Messages and data
+                ;
+ 0441 0D0A466F72PROMPT	DB	CR,LF,'Format correction program, VERS '
+ 0463 312E30    	DB	(VERNUM/10)+'0','.',(VERNUM MOD 10)+'0'
+ 0466 0D0A627920	DB	CR,LF,'by Design Technology, San Diego, CA$'
+ 048C 0D0A0A5365DMESSG	DB	CR,LF,LF,'Select Drive A,B,C, OR  D: $'
+ 04AB 0D0A507265SMESSG	DB	CR,LF,'Press RETURN to correct the format'
+ 04CF 0D0A6F6E20	DB	CR,LF,'on the above specified diskette: $'
+ 04F3 0D0A46756EFMESSG	DB	CR,LF,'Function Complete',CR,LF
+ 0508 5479706520	DB	'Type B for BOOT or R for Reformat: $'
+ 052C 0D0A446973WMESSG	DB	CR,LF,'Diskette is Write Protected$'
+ 054A 0D0A447269NMESSG	DB	CR,LF,'Drive not ready$'
+ 055C 0D0A526566PMESSG:	DB	CR,LF,'Reformatting in progress',CR,LF,'$'
+ 0579 0D0A547261TMESSG	DB	CR,LF,'Track read error'
+ 058B 0D0A496E76	DB	CR,LF,'Invalid CRC, Illegal Density, or'
+ 05AD 0D0A496C6C	DB	CR,LF,'Illegal track or sector sequence$'
+ 05D0 0D0A446973VMSG:	DB	CR,LF,'Diskette will not accept re-formatting'
+ 05F8 0D0A506572	DB	CR,LF,'Permanent Verification Error and'
+ 061A 0D0A70726F	DB	CR,LF,'probable physical damage$'
+ 0635 0D0A457272RETMSG:	DB	CR,LF,'Error occured on Track: '
+ 064F 20202E    TDSPLY:	DB	'  .'
+ 0652 0D0A507265	DB	CR,LF,'Press RETURN$'
+                ;
+                ; Data space
+                ;
+ 0661           TRCNT:	DS	1	;Track read retry counter
+ 0662           RWCNT:	DS	1	;Re-write counter
+ 0663           TKNO:	DS	1	;Track number
+ 0664           SECNO:	DS	1	;Sector number
+ 0665           SECIX:	DS	2	;Sector data pointer table pointer
+ 0667           SECTB:	DS	2*26	;Space for sector address table
+ 069B           	DS	40
+ 06C3 =         STACK	EQU	$
+ 0700           	ORG	(($+255)SHR 8)SHL 8	;Must start on page
+ 0700           TKBUF:	DS	1800H	;Lots of space for track buffer
+ 1EFF =         NBUF:	EQU	$-1	;Last byte in track buffer storage area
+ 1F00           	END	BEGIN

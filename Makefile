@@ -4,13 +4,16 @@ CFLAGS  ?= -std=c11 -Wall -Wextra -Wshadow -Wconversion -Iinclude -g
 BUILD   := build-make
 
 CORE_SRCS := $(wildcard src/*.c)
-CORE_SRCS := $(filter-out src/main.c,$(CORE_SRCS))
+CORE_SRCS := $(filter-out src/main.c src/load_main.c,$(CORE_SRCS))
 CORE_OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRCS))
 
 .PHONY: all clean test
-all: $(BUILD)/asm
+all: $(BUILD)/asm $(BUILD)/load
 
 $(BUILD)/asm: $(CORE_OBJS) $(BUILD)/main.o
+	$(CC) $(CFLAGS) -o $@ $^
+
+$(BUILD)/load: $(CORE_OBJS) $(BUILD)/load_main.o
 	$(CC) $(CFLAGS) -o $@ $^
 
 $(BUILD)/%.o: src/%.c | $(BUILD)
