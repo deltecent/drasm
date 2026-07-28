@@ -57,16 +57,23 @@ void drasm_print_fatal(FILE *out, drasm_fatal_t which)
  * ENDAS computes (SYTOP-SYBAS) / ((SYMAX-SYBAS)/256) and prints it as the low
  * three hex digits followed by "H USE FACTOR". (SYTOP-SYBAS) is the bytes the
  * symbol table currently occupies — Σ(5 + name-length) — which we already track
- * as syms->bytes. (SYMAX-SYBAS) is the table's total span in the 2.0 TPA:
- * SYBAS = end of the assembler image, SYMAX = top of the transient program area.
+ * as syms->bytes. (SYMAX-SYBAS) is the table's total span, where
+ * SYBAS = ENDA = end of the assembler image (20F0H, a build constant) and
+ * SYMAX = [0006H] = the BDOS entry pointer CP/M planted at cold boot.
  *
- * That span is a property of the 2.0 memory map, not of any source file, so it
- * cannot be derived from the input. It was calibrated empirically from the real
- * ASM.COM console output under altairsim: synthetic inputs with a known table
- * size were assembled and their reported USE FACTOR solved for the span. This
- * value only affects the CONSOLE footer (never any byte-tested file); it is
- * isolated here so a re-calibration is a one-line change. */
-#define DRASM_SYM_SPAN 0 /* TODO(calibration): (SYMAX-SYBAS) for 2.0 ASM.COM */
+ * SYMAX is therefore a property of the HOST'S RAM SIZE, nothing else: it is the
+ * top of the transient program area, which moves with the CP/M memory map. On a
+ * real 56K altairsim disk it is 0BF06H, giving a span of 9E16H and a divisor of
+ * 9EH (158) — but change the machine to 48K or 64K and the genuine ASM prints a
+ * different number for the SAME source. There is no such thing as "the" span.
+ *
+ * A modern host has no CP/M memory map, no BDOS pointer, and no fixed TPA top,
+ * so this metric has no meaning here. We deliberately report 000H rather than
+ * pin the output to one arbitrary machine size. This is a DECISION, not a stub:
+ * do not "fix" it by hardcoding a 56K span — that would only make ASM match one
+ * disk and mismatch every other. USE FACTOR is console-only (never any
+ * byte-tested file), so 000H affects nothing but the informational footer. */
+#define DRASM_SYM_SPAN 0 /* intentional: host-RAM metric is meaningless here */
 
 uint8_t drasm_use_factor(const drasm_symtab_t *syms)
 {
