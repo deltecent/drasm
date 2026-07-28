@@ -1,0 +1,210 @@
+/* Unit tests for the two-pass driver + code generation (spec §12/§14). */
+#include "drasm/assembler.h"
+#include "test_util.h"
+
+#include <string.h>
+
+/* Capture emitted bytes in emission order (addresses may be non-sequential). */
+typedef struct {
+    uint16_t addr[8192];
+    uint8_t  byte[8192];
+    unsigned n;
+} log_t;
+
+static void log_emit(void *ctx, uint16_t a, uint8_t b)
+{
+    log_t *L = ctx;
+    if (L->n < 8192) {
+        L->addr[L->n] = a;
+        L->byte[L->n] = b;
+        L->n++;
+    }
+}
+
+static drasm_asm_result_t run(const char *src, log_t *L, drasm_symtab_t *syms)
+{
+    L->n = 0;
+    drasm_asm_result_t r;
+    memset(&r, 0, sizeof r);
+    drasm_assemble(src, strlen(src), log_emit, L, NULL, syms, &r);
+    return r;
+}
+
+/* Assert the emitted byte stream equals `exp` (length n). */
+static void check_bytes(const log_t *L, const uint8_t *exp, unsigned n)
+{
+    CHECK_EQ_INT(L->n, n);
+    for (unsigned i = 0; i < n && i < L->n; i++)
+        CHECK_EQ_INT(L->byte[i], exp[i]);
+}
+
+static void test_encodings(void)
+{
+    static const char *src =
+        "\tMOV A,B\r\n"
+        "\tMOV M,C\r\n"
+        "\tMVI M,5\r\n"
+        "\tLXI H,1234H\r\n"
+        "\tDAD B\r\n"
+        "\tPUSH PSW\r\n"
+        "\tPOP D\r\n"
+        "\tJMP 1234H\r\n"
+        "\tJNZ 5678H\r\n"
+        "\tRST 1\r\n"
+        "\tADD M\r\n"
+        "\tINR M\r\n"
+        "\tINX SP\r\n"
+        "\tLDAX B\r\n"
+        "\tSTAX D\r\n"
+        "\tIN 10H\r\n"
+        "\tRNZ\r\n"
+        "\tADI 12H\r\n"
+        "\tEND\r\n";
+    static const uint8_t exp[] = {
+        0x78,             /* MOV A,B */
+        0x71,             /* MOV M,C */
+        0x36, 0x05,       /* MVI M,5 */
+        0x21, 0x34, 0x12, /* LXI H,1234H */
+        0x09,             /* DAD B */
+        0xF5,             /* PUSH PSW */
+        0xD1,             /* POP D */
+        0xC3, 0x34, 0x12, /* JMP 1234H */
+        0xC2, 0x78, 0x56, /* JNZ 5678H */
+        0xCF,             /* RST 1 */
+        0x86,             /* ADD M */
+        0x34,             /* INR M */
+        0x33,             /* INX SP */
+        0x0A,             /* LDAX B */
+        0x12,             /* STAX D */
+        0xDB, 0x10,       /* IN 10H */
+        0xC0,             /* RNZ */
+        0xC6, 0x12,       /* ADI 12H */
+    };
+    log_t L;
+    drasm_asm_result_t r = run(src, &L, NULL);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK_EQ_INT(r.errors, 0);
+    /* first byte at address 0, stream is sequential */
+    CHECK_EQ_INT(L.addr[0], 0);
+    CHECK_EQ_INT(L.addr[1], 1);
+}
+
+static void test_labels_forward_ref_org(void)
+{
+    static const char *src =
+        "\tORG 100H\r\n"
+        "START:\tJMP DONE\r\n"
+        "\tMVI A,5\r\n"
+        "DONE:\tRET\r\n"
+        "\tEND START\r\n";
+    static const uint8_t exp[] = {
+        0xC3, 0x05, 0x01, /* JMP DONE (DONE=0105) */
+        0x3E, 0x05,       /* MVI A,5 */
+        0xC9,             /* RET */
+    };
+    log_t L;
+    drasm_symtab_t syms;
+    drasm_symtab_init(&syms);
+    drasm_asm_result_t r = run(src, &L, &syms);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK_EQ_INT(r.errors, 0);
+    CHECK_EQ_INT(L.addr[0], 0x0100);
+    CHECK_EQ_INT(r.start_addr, 0x0100); /* END START */
+    CHECK_EQ_INT(r.next_addr, 0x0106);
+
+    drasm_symbol_t *st = drasm_sym_find(&syms, "START");
+    drasm_symbol_t *dn = drasm_sym_find(&syms, "DONE");
+    CHECK(st && st->value == 0x0100);
+    CHECK(dn && dn->value == 0x0105);
+    drasm_symtab_free(&syms);
+}
+
+static void test_data_directives(void)
+{
+    static const char *src =
+        "VAL\tEQU\t5\r\n"
+        "\tORG 0\r\n"
+        "DAT:\tDB 1,2,'AB',VAL+3\r\n"
+        "\tDW 1234H,DAT\r\n"
+        "\tDS 4\r\n"
+        "\tDB 0FFH\r\n"
+        "\tEND\r\n";
+    /* DB emits 01 02 41 42 08; DW emits 34 12 00 00; DS reserves 4 (no bytes);
+     * DB 0FFH emits FF at 000D. */
+    static const uint8_t exp[] = {
+        0x01, 0x02, 0x41, 0x42, 0x08, /* DB 1,2,'AB',VAL+3 */
+        0x34, 0x12, 0x00, 0x00,       /* DW 1234H, DAT */
+        0xFF,                         /* DB 0FFH after DS 4 */
+    };
+    log_t L;
+    drasm_symtab_t syms;
+    drasm_symtab_init(&syms);
+    drasm_asm_result_t r = run(src, &L, &syms);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK_EQ_INT(r.errors, 0);
+    /* the last byte lands at 000D (DS created a 4-byte gap after addr 8) */
+    CHECK_EQ_INT(L.addr[9], 0x000D);
+    CHECK_EQ_INT(r.next_addr, 0x000E);
+    drasm_symbol_t *v = drasm_sym_find(&syms, "VAL");
+    drasm_symbol_t *d = drasm_sym_find(&syms, "DAT");
+    CHECK(v && v->value == 5);
+    CHECK(d && d->value == 0);
+    drasm_symtab_free(&syms);
+}
+
+static void test_conditional_assembly(void)
+{
+    static const char *src =
+        "TRUE\tEQU\t0FFFFH\r\n"
+        "\tIF TRUE\r\n"
+        "\tMVI A,1\r\n"
+        "\tENDIF\r\n"
+        "\tIF 0\r\n"
+        "\tMVI A,2\r\n"
+        "\tENDIF\r\n"
+        "\tRET\r\n"
+        "\tEND\r\n";
+    static const uint8_t exp[] = {
+        0x3E, 0x01, /* MVI A,1 (IF TRUE assembled) */
+        0xC9,       /* RET (MVI A,2 skipped by IF 0) */
+    };
+    log_t L;
+    drasm_asm_result_t r = run(src, &L, NULL);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK_EQ_INT(r.errors, 0);
+    CHECK_EQ_INT(r.next_addr, 0x0003);
+}
+
+static void test_undefined_symbol_error(void)
+{
+    static const char *src = "\tMVI A,UNDEF\r\n\tEND\r\n";
+    log_t L;
+    drasm_asm_result_t r = run(src, &L, NULL);
+    /* still emits 3E 00 but flags the undefined reference on pass 1 */
+    CHECK_EQ_INT(L.n, 2);
+    CHECK_EQ_INT(L.byte[0], 0x3E);
+    CHECK_EQ_INT(L.byte[1], 0x00);
+    CHECK(r.errors >= 1);
+}
+
+static void test_mnemonic_in_operand(void)
+{
+    /* MOV used as an operand value evaluates to its opcode byte 40H (§3). */
+    static const char *src = "\tDB MOV\r\n\tEND\r\n";
+    log_t L;
+    drasm_asm_result_t r = run(src, &L, NULL);
+    CHECK_EQ_INT(L.n, 1);
+    CHECK_EQ_INT(L.byte[0], 0x40);
+    CHECK_EQ_INT(r.errors, 0);
+}
+
+int main(void)
+{
+    test_encodings();
+    test_labels_forward_ref_org();
+    test_data_directives();
+    test_conditional_assembly();
+    test_undefined_symbol_error();
+    test_mnemonic_in_operand();
+    TEST_MAIN_RETURN();
+}

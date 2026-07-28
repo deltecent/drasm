@@ -1,0 +1,14 @@
+
+
+ 0100           	ORG	100H
+C               	MOV	A		;C - missing comma between operands
+E0100 78        	LXI	A,0		;R - A is not a legal register pair
+V0101 3E00      	MVI	A,100H		;V - value will not fit 8 bits
+D0103 0C        	DB	100H		;D - data value will not fit a byte
+N               	MACRO			;N - recognized but not implemented
+P0104 00        DUP:	NOP
+ 0105 00        DUP:	NOP			;L - duplicate label
+E0106 00        	DB	2*		;E - ill-formed expression
+U0107 00        	DB	NOSUCH		;U - undefined symbol referenced
+S               	AND			;S - operator word used as an operation
+                	IF	0		;B - IF runs to end-of-file with no ENDIF

@@ -1,0 +1,4 @@
+	ORG	100H
+START:	MVI	A,5
+	RET
+	END

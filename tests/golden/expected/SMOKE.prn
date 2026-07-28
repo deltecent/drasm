@@ -1,0 +1,6 @@
+
+
+ 0100           	ORG	100H
+ 0100 3E05      START:	MVI	A,5
+ 0102 C9        	RET
+ 0103           	END

@@ -1,0 +1,9 @@
+	LXI	A,0
+	DAD	A
+	PUSH	C
+	INX	A
+	LDAX	H
+	MOV	A,SP
+	ADD	SP
+	INR	SP
+	MVI	SP,0

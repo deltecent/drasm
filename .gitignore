@@ -1,0 +1,22 @@
+# Build outputs
+/build/
+/build-make/
+compile_commands.json
+
+# Assembler outputs from ad-hoc runs
+*.hex
+*.HEX
+*.prn
+*.PRN
+*.com
+*.COM
+
+# Keep the golden fixtures (they are the reference, not build output)
+!tests/golden/expected/*.hex
+!tests/golden/expected/*.prn
+# Keep the known-diff reference fixtures too (documented in xfail/NOTES.md)
+!tests/golden/xfail/*.hex
+!tests/golden/xfail/*.prn
+
+# Editor / OS cruft
+.DS_Store

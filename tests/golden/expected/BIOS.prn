@@ -1,0 +1,1867 @@
+
+
+                ;---------------------------------------------------------------------------
+                ;
+                ; This version is modified to access the 8Mb and standard Altair
+                ;    drives through an 88-2SIO serial port. The same PC or ESP32 based
+                ;    disk server that supports the FDC+ can be used as the server for
+                ;    this version of CP/M (serial serive servers supporting 76.8K or
+                ;    lower baud rates, such as version 1.4 of the Windows server,
+                ;    is required).
+                ;
+                ;    With Martin Eberhard’s 88-2SIOJP or Patrick Linstruth's 88-2SIOR1
+                ;    board, the baud rate can be as high as 76.8K baud. At this rate,
+                ;    performance is the same as an original Altair CP/M versions from
+                ;    Lifeboat and Burcon running on an actual disk drives.
+                ;
+                ;---------------------------------------------------------------------------
+                ;
+                ; This is a modified version of the Altair CP/M 2.2b BIOS which supports
+                ;    8Mb drives on A and B and standard Altair floppy drives on drives
+                ;    C and D. The 8Mb drives are implemented by the serial disk server
+                ;    that is supported by the Altair FDC+ board. The 8Mb drive looks
+                ;    like a standard Altair floppy drive but with 2048 tracks instead
+                ;    of 77 tracks.
+                ;
+                ;    This BIOS includes patch code jumped to by the CCP to:
+                ;	1) Display the user number in the prompt (e.g., "A3>").
+                ;	2) Look on drive A with current user, then drive A user 0 for the
+                ;	   typed command if it fails to open on the default drive.
+                ;     The CCP is patched as well in order to jump to the patch code
+                ;     in this BIOS. Search for "prompt" and "user0" in the code below.
+                ;
+                ;---------------------------------------------------------------------------
+                ;
+                ; CP/M 2.2b BIOS for MITS Altair 8800 and either the Altair 8" Floppy
+                ;    Drive or the Altair 5.25" Mini Disk Floppy Drive. Conditional
+                ;    assembly allows this BIOS to work for either type of drive.
+                ;
+                ;    This BIOS for CP/M 2.2 implements full track buffering on both reads
+                ;    and writes to improve performance. Compared to the original CP/M 1.4
+                ;    and 2.2 versions for the 8" Altair floppy, loading programs and other
+                ;    sequential reads improve by more than 50%. Performance of virtually
+                ;    all programs with substantial disk I/O improves by 25%-75%. And note
+                ;    these speed comparisons were made with write verify enabled in this
+                ;    BIOS compared to write verify off in the older CP/M versions.
+                ;
+                ;    The same disk layout as used with the original versions of CP/M 1.4 
+                ;    and 2.2 is maintained for full backward and forward compatibility.
+                ;
+                ;    This version adds full IOBYTE support to allow use of a wider variety
+                ;    of standard Altair I/O boards. Search for "IOBYTE" in this source
+                ;    file for details.
+                ;
+                ;    This version looks for a Teletype on the console port during cold boot
+                ;    and if detected (based on baud rate), subsequently follows any CR to
+                ;    the console device with a NULL to give the Teletype carriage time to
+                ;    reach the left margin. The send null flag (sndNull) is located imme-
+                ;    diately following the MODE and IOBYTE in memory so it can be over-
+                ;    ridden if needed. Note: The MODE byte is kept in the same location as
+                ;    with original CP/M 2.2 for the Altair.
+                ;
+                ;    This version implements a disk select timeout feature (works only on
+                ;    the 8" floppy drive) so if a non-present drive is selected, it will
+                ;    eventually timeout. To still allow the operator time to insert a disk,
+                ;    close the door, and wait for the several second drive enable one-shot
+                ;    to expire, the default timeout is set to seven seconds. This value can
+                ;    be patched in the SELTIME (select timeout) location as shown below.
+                ;
+                ;		Item	  Offset from start of BIOS
+                ;		------	  ----------------------------------
+                ;		MODE	  33h (20B3h in memory after MOVCPM)
+                ;		IOBYTE	  34h (20B4h in memory after MOVCPM)
+                ;		SNDNULL	  35h (20B5h in memory after MOVCPM)
+                ;		SELTIME	  36h (20B6h in memory after MOVCPM)
+                ;
+                ;    Version History
+                ;
+                ;    Ver     Date	  Description
+                ;    ---   ---------	---------------------
+                ;    1.0    7/15/2014	Original, Mike Douglas
+                ;
+                ;    1.1    3/25/2015	Mike Douglas
+                ;			Invalidate read buffer on head unload. This forces
+                ;			an extra read at times, but ensures the disk is
+                ;			re-read when a disk is swapped. Add verify and
+                ;			retry to track writes.
+                ;
+                ;    1.2    11/6/2015	Mike Douglas
+                ;			Disable interrupts when disk flush is called as a
+                ;			result of the BIOS CONIN call. Previously, this
+                ;			flush ran without interrupts blocked.
+                ;
+                ;    2.0    11/1/2017	Mike Douglas
+                ;			Complete rewrite from scratch. Previous versions were
+                ;			created using Burcon CP/M from 1980 as the starting 
+                ;			point which contains a lot of convoluted code I was 
+                ;			never happy with. The update provides an additional
+                ;			5%-20% speed improvement over previous versions of
+                ;			CP/M 2.2b. The update also adds some new features:
+                ;			  1) Works with Altair 8" or Altair Mini-Disk with
+                ;			     conditional assembly.
+                ;			  2) Disk select timeout (8" floppy only).
+                ;			  3) Individual sectors can be bad within a track
+                ;			     and the remaining sectors still accessed.
+                ;			  4) To improve speed, checksum and stop byte vali-
+                ;			     dation are done on the fly as the sector is read.
+                ;			     (only Altair software I know of that does this)
+                ;			  5) Smarter and faster error detection and recovery:
+                ;			     Up to 12 retries per sector for all 32 sectors
+                ;			     on a track and a possible track restore and
+                ;			     re-seek all complete in less than 3 seconds.
+                ;			  6) Write verify can be enabled/disabled with the
+                ;			     fWRTVFY bit in the MODE byte (same bit as used
+                ;			     with Altair (Burcon) CP/M 2.2).
+                ;
+                ;    2.1    11/28/2017	Mike Douglas
+                ;			Add Extended Function support. This is a hook for 
+                ;			non-standard BIOS functions via the select disk
+                ;			(selDsk) entry point. This BIOS supports "Flush
+                ;			Track Buffer" (function 0). See selDsk for details.
+                ;
+                ;    2.2    11/10/2019	Mike Douglas
+                ;			Clean up serial I/O code. No functional changes.
+                ;
+                ;--------------------------------------------------------------------------
+                ;
+                ;    1.0    04/14/2020	Mike Douglas
+                ;			First version of the 8Mb Altair Serial Disk CP/M.
+                ;
+                ;--------------------------------------------------------------------------
+                ;
+                ;    1.0    12/06/2024	Patrick Linstruth
+                ;			First version of the 2SIO Altair Serial Disk CP/M.
+                ;
+                ;--------------------------------------------------------------------------
+                ;
+                ;    To patch changes made to this BIOS into a CP/M image saved from
+                ;    MOVCPM (e.g., CPMxx.COM), use following commands:
+                ;
+                ;	A>DDT CPMxx.COM
+                ;	-IBIOS.HEX
+                ;	-Rxxxx      (where xxxx = BIAS computed below)
+                ;	-G0	    (Go zero, not "oh")
+                ;	A>SYSGEN
+                ;
+                ;****************************************************************************
+ 0030 =         MEMSIZE	equ	48		;set memory size in K bytes
+                
+                ;-----------------------------
+                ;  8" floppy equates
+                ;-----------------------------
+ 1C00 =         BIOSLEN	equ	1C00h		;length of BIOS
+                
+ 004D =         NUMTRK	equ	77		;number of tracks on the disk
+ 0800 =         NUMTRK8	equ	2048		;number of tracks on 8Mb disk
+ 0020 =         NUMSEC	equ	32		;sectors per track
+ 0006 =         DATATRK	equ	6		;1st data format track
+ 001F =         SECMASK	equ	1Fh		;five bit sector numbers
+ 0080 =         CSECLEN	equ	128		;CP/M sector length
+ 0089 =         PSECLEN	equ	137		;physical sector length
+ 1120 =         TRKLEN	equ	NUMSEC*PSECLEN
+                
+ 0004 =         BSH	equ	4		;allocation block shift factor
+ 000F =         BLM	equ	0Fh		;allocation block mask
+ 0000 =         EXM	equ	0		;extent mask
+ 0095 =         DSM	equ	149		;max block number (150 blocks of 2K bytes)
+ 003F =         DRM	equ	63		;max directory entry number (64 entries) 
+ 00C0 =         AL0	equ	0C0h		;directory allocation block bits byte 0
+ 0000 =         AL1	equ	0		;directory allocation block bits byte 1
+ 0002 =         RESTRK	equ	2		;reserved tracks for boot image
+ 0010 =         CKS	equ	(DRM+1)/4	;directory check space
+                
+                ;-----------------------------
+                ; CP/M size & locations
+                ;-----------------------------
+ 0800 =         CCPLEN	equ	0800h		;CPM 2.2 fixed length
+ 0E00 =         BDOSLEN	equ	0E00h		;CPM 2.2 fixed length
+                
+ 8E00 =         CCPBASE	equ	MEMSIZE*1024 - BIOSLEN - BDOSLEN - CCPLEN
+ 9606 =         BDOSENT	equ	(CCPBASE+CCPLEN+6)	 ;entry address of BDOS
+ A400 =         BIOSBAS	equ	(CCPBASE+CCPLEN+BDOSLEN) ;base address of this BIOS
+                
+ 7C80 =         BIAS	equ	0A80h-CCPBASE	;bias in DDT to patch in this BIOS
+                
+                ;-----------------------------
+                ; CP/M page zero equates
+                ;-----------------------------
+ 0000 =         WBOOTV	equ	00h		;warm boot vector location
+ 0005 =         BDOSV	equ	05h		;bdos entry vector location
+ 0004 =         CDISK	equ	04h		;CPM current disk
+ 0080 =         DEFDMA	equ	80h		;default dma address
+                
+ 0003 =         IOBYTE	equ	03h		;CPM IOBYTE address
+ 0001 =         SHFTCON	equ	1		;left rotate count to align CON in bits 2,1
+ 0007 =         SHFTRDR	equ	7		;left rotate count to align RDR in bits 2,1
+ 0005 =         SHFTPUN	equ	5		;left rotate count to align PUN in bits 2,1
+ 0003 =         SHFTLST	equ	3		;left rotate count to align LST in bits 2,1
+                
+                ;-----------------------------
+                ; Common disk parameters
+                ;-----------------------------
+ 0004 =         NUMDISK	equ	4		;four drives supported
+ 0080 =         CSECLEN	equ	128		;CP/M sector length
+ 0085 =         SSECLEN	equ	133		;Altair system sector length
+ 0088 =         DSECLEN	equ	136		;Altair data sector length
+ 0089 =         TSECLEN	equ	DSECLEN+1	;length of sector in track table
+                
+ 0003 =         WBSSEC	equ	3		;starting sector of CP/M image
+ 002C =         WBSECS	equ	(CCPLEN+BDOSLEN)/CSECLEN   ;# warm boot sectors to read
+                
+                ; System tracks (0-5) sector format. On the 8Mb disk, these occur
+                ;    every 128 sectors.
+                
+ 0000 =         SYSTRK	equ	0		;offset of track number
+ 0003 =         SYSDATA	equ	3		;offset of 128 byte data payload
+ 0083 =         SYSSTOP	equ	131		;offset of stop byte (FFh)
+ 0084 =         SYSCSUM	equ	132		;offset of checksum
+                
+                ; Data tracks (6-76) sector format. On the 8Mb disk, these are
+                ;    sectors 6-127 every 128 sectors.
+                
+ 0000 =         DATTRK	equ	0		;offset of track number
+ 0001 =         DATSEC	equ	1		;offset of sector number
+ 0004 =         DATCSUM	equ	4		;offset of checksum
+ 0007 =         DATDATA	equ	7		;offset of 128 byte data payload
+ 0087 =         DATSTOP	equ	135		;offset of stop byte (FFh)
+                
+                ;-----------------------------
+                ; Altair disk controller 
+                ;-----------------------------
+ 0008 =         DRVSLCT	equ	08h		;drive select register (out)
+ 0080 =         cDSLCT	equ	80h		;deselect drive
+                
+ 0008 =         DRVSTAT	equ	08h		;drive status register (in)
+ 0001 =         sENWD	equ	01h		;enter new write data flag
+ 0002 =         sMOVEOK	equ	02h		;OK to move head
+ 0004 =         sHDSTAT	equ	04h		;head status flag
+ 0008 =         sDSKEN	equ	08h		;disk is selected and enabled
+ 0020 =         sINTEN	equ	20h		;processor interrupts enabled
+ 0040 =         sTRACK0	equ	40h		;on track zero flag
+ 0080 =         sNRDA	equ	80h		;new read data available
+                
+ 0009 =         DRVCMD	equ	09h		;drive command register (out)
+ 0001 =         cSTEPI	equ	01h		;step in
+ 0002 =         cSTEPO	equ	02h		;step out
+ 0004 =         cHDLOAD	equ	04h		;head load
+ 0004 =         cRESTMR	equ	04h		;restart motor-off timer (MINIDSK)
+ 0008 =         cHDUNLD	equ	08h		;head unload
+ 0010 =         cINTEN	equ	10h		;interrupt enable
+ 0020 =         cINTDIS	equ	20h		;interrupt disable
+ 0040 =         cHCSON	equ	40h		;reduce head current switch
+ 0080 =         cWRTEN	equ	80h		;write enable
+                
+ 0009 =         DRVSEC	equ	09h		;drive sector position (in)
+ 0001 =         sNEWSEC	equ	01h		;new sector flag (sector true)
+                
+ 000A =         DRVDATA	equ	0Ah		;drive read/write data (in/out)
+                
+                ;-----------------------------
+                ; 2SIO Serial Board 
+                ;-----------------------------
+ 0010 =         SIO1CTL	equ	10h		;1st port on 2SIO board - control register
+ 0011 =         SIO1DAT	equ	11h		;1st port on 2SIO board - data register
+ 0012 =         SIO2CTL	equ	12h		;2nd port on 2SIO board - control register
+ 0013 =         SIO2DAT	equ	13h		;2nd port on 2SIO board - data register
+ 0001 =         SIORDRF	equ	01h		;read data register full flag
+ 0002 =         SIOTDRE	equ	02h		;transmit data register empty flag
+                
+                ;-----------------------------
+                ; Set serial server port here
+                ;-----------------------------
+ 0012 =         SRVRCTL	equ	SIO2CTL		;serial port for disk server
+ 0013 =         SRVRDAT	equ	SIO2DAT
+                
+                ;-----------------------------
+                ; SIO Serial Board 
+                ;-----------------------------
+ 0000 =         SIOCTL	equ	00h		;SIO board at 0 - control register
+ 0001 =         SIODAT	equ	01h		;SIO board at 0 - data register
+ 0006 =         ACRCTL	equ	06h		;SIO board at 6 - control register (cassette)
+ 0007 =         ACRDAT	equ	07h		;SIO board at 6 - data register (cassette)
+ 0001 =         SIORCV	equ	01h		;data received bit (inverted)
+ 0080 =         SIOXMT	equ	80h		;read to transmit (inverted)
+                
+                ;-----------------------------
+                ; LPC Line Printer Controller
+                ;-----------------------------
+ 0002 =         LPCCTL	equ	02h		;line printer control port
+ 0003 =         LPCDAT	equ	03h		;line printer data port
+ 0002 =         LPCBSY	equ	02h		;mask to test printer busy flag
+                
+                ;-----------------------------
+                ; Misc equates
+                ;-----------------------------
+ 0006 =         RDTRIES	equ	6		;read tries (must be <= 8)
+ 0004 =         VFTRIES	equ	4		;verify tries per write (must be <= 8)
+ 0003 =         WRTRIES	equ	3		;track writes to try
+                
+ 00FF =         UNDEF	equ	0FFh		;undefined value
+ 000D =         CR	equ	13		;ascii for carriage return
+ 000A =         LF	equ	10		;ascii for line feed
+                
+ A400           	org	BIOSBAS
+                ;-----------------------------------------------------------------------------
+                ;  BIOS Entry Jump Table
+                ;-----------------------------------------------------------------------------
+ A400 C37AA4    	jmp	boot		;cold start
+ A403 C3DCA4    wbJump	jmp	wBoot		;warm start
+ A406 C3B2A7    	jmp	conSt		;console status
+ A409 C3BFA7    	jmp	conIn		;console character in (and disk flush)
+ A40C C3D1A7    	jmp	conOut		;console character out
+ A40F C314A8    	jmp	list		;list character out
+ A412 C3FAA7    	jmp	punch		;punch character out
+ A415 C3EBA7    	jmp	reader		;reader character in
+ A418 C360A5    	jmp	home		;move head to home position
+ A41B C33EA5    	jmp	selDsk		;select disk
+ A41E C368A5    	jmp	setTrk		;set track number
+ A421 C371A5    	jmp	setSec		;set sector number
+ A424 C377A5    	jmp	setDma		;set dma address
+ A427 C384A5    	jmp	read		;read disk
+ A42A C395A5    	jmp	write		;write disk
+ A42D C307A8    	jmp	listSt		;return list status
+ A430 C37DA5    	jmp	secTran		;sector translate
+                
+                ;-----------------------------------------------------------------------------
+                ; MODE byte (33h from start of BIOS)
+                ;-----------------------------------------------------------------------------
+ A433 00        mode	db	00h		;default mode byte, write verify off
+                
+ 0001 =         fCLDCMD	equ	01h		;true = CCP process cmd on cold start
+ 0002 =         fWRMCMD	equ	02h		;true = CCP process cmd on warm start
+ 0040 =         fWRTVFY	equ	40h		;true = verify writes
+                
+                ;---------------------------------------------------------------------------
+                ;  IOBYTE definition - default IOBYTE (34h from start of BIOS)
+                ;
+                ;    CON device (bits 1,0):
+                ;	00 - TTY on SIO at I/O address 0
+                ;	01 - CRT on 2SIO port 1
+                ;	10 - BAT indirect through RDR logical device
+                ;	11 - UC1 on 2SIO port 2
+                ;
+                ;    RDR device (bits 3,2):
+                ;	00 - TTY on SIO at I/O address 0
+                ;	01 - PTR on 2SIO port 1
+                ;	10 - UR1 on cassette port (SIO 6/7)
+                ;	11 - UR2 on 2SIO port 2
+                ;
+                ;    PUN device (bits 5,4):
+                ;	00 - TTY on SIO at I/O address 0
+                ;	01 - PTP on 2SIO port 1
+                ;	10 - UP1 on cassette port (SIO 6/7)
+                ;	11 - UP2 on 2SIO port 2
+                ; 
+                ;    LST device bits (7,6):
+                ;	00 - TTY on SIO at I/O address 0
+                ;	01 - CRT on 2SIO port 1
+                ;	10 - LPT on LPC board
+                ;	11 - UL1 on 2SIO port 2
+                ;---------------------------------------------------------------------------
+ A434 55        dIoByte	db	055h		;CON = CRT (2SIO serial port #1)
+                				;RDR = PTR (2SIO serial port #1)
+                				;PUN = PTP (2SIO serial port #1)
+                				;LST = UL1 (2SIO serial port #1)
+                				
+                ;-----------------------------------------------------------------------------
+                ; sndNull flag (35h from start of BIOS)
+                ;    Determines if a NULL should be transmitted following a CR when
+                ;    writing to the console device. This is automatically set during
+                ;    cold start based on the baud rate of the console device. A user
+                ;    can change this flag if needed after each cold start.
+                ;-----------------------------------------------------------------------------
+ A435 00        sndNull	db	0		;true if null should be sent after CR
+                
+                ;-----------------------------------------------------------------------------
+                ; selTime (36h from start of BIOS
+                ;     Drive select timeout in seconds
+                ;-----------------------------------------------------------------------------
+ A436 07        selTime	db	7		;drive select timeout in seconds
+                
+                
+                ;----------------------------------------------------------------------------
+                ; Drive A, User 0 Patch for the CCP
+                ;    1) Display the user number in the prompt (e.g., "A3>").
+                ;    2) Look on drive A with current user, then drive A user 0 for the
+                ;       typed command if it fails to open on the default drive.
+                ;----------------------------------------------------------------------------
+ 95F0 =         cmdDrv	equ	CCPBASE+07F0h	;drive field used by the CCP
+ 95D6 =         cmdType	equ	CCPBASE+07D6h	;file type in the FCB
+ 9941 =         usrNum	equ	CCPBASE+0B41h	;user number in the BDOS
+                
+ 94CD =         ccpCmd	equ	CCPBASE+06CDh	;CCP entry, try to open COM file
+ 956B =         ccpErr	equ	CCPBASE+076Bh	;CCP entry, COM open failed
+ 8ED0 =         ccpOpen	equ	CCPBASE+00D0h	;CCP entry, open file in the FCB
+ 94DE =         ccpGo	equ	CCPBASE+06DEh	;CCP entry, execute opened COM file
+ 8E8C =         ccpPrnt	equ	CCPBASE+008Ch	;CCP entry, print A
+                
+                ; patch the CCP to call our routines
+                
+ A437 =         SAVLOC	equ	$		;save the location counter
+                
+ 918D           	org	CCPBASE+038Dh	;display prompt in the CCP
+ 918D CD60A4    	call	prompt		;call patch below instead
+                
+ 94DB           	org	CCPBASE+06DBh	;.COM open failure branch in the CCP
+ 94DB CA37A4    	jz	user0		;jump to patch below instead
+                
+ A437           	org	SAVLOC		;restore location counter
+                
+                ; user0 is jumped to when the CCP fails to open the .COM file typed
+                ;     on the command line.
+                
+ A437 21F095    user0	lxi	h,cmdDrv	;HL->drive flag used by the CCP
+ A43A 7E        	mov	a,m		;A=content of drive field
+ A43B B7        	ora	a		;was a drive specified?
+ A43C C246A4    	jnz	uHavDrv		;yes
+                
+ A43F 34        	inr	m		;drive flag now = drive A
+ A440 11D695    	lxi	d,cmdType	;point DE to file type field
+ A443 C3CD94    	jmp	ccpCmd		;try again to open the command file
+                
+                ; uHavDrv - drive field was specified or our drive A change just failed
+                
+ A446 3A4199    uHavDrv lda	usrNum		;A=user number from the BDOS
+ A449 B7        	ora	a		;user zero?
+ A44A CA6B95    	jz	ccpErr		;yes, nothing more to do
+                
+ A44D F5        	push	psw		;save original user number
+ A44E AF        	xra	a		;set user number to zero
+ A44F 324199    	sta	usrNum
+                
+ A452 CDD08E    	call	ccpOpen		;try to open the command file as user 0
+                
+ A455 D1        	pop	d		;restore original user number in D
+ A456 214199    	lxi	h,usrNum	;HL->user number in the BODS
+ A459 72        	mov	m,d		;restore original user number
+                
+ A45A C2DE94    	jnz	ccpGo		;execute .COM if it opened
+ A45D C36B95    	jmp	ccpErr		;else show the error
+                
+                ; prompt is called when the CCP has loaded the drive letter for the prompt
+                ;    into A. The drive letter is printed and then followed with the user num.
+                
+ A460 CD8C8E    prompt	call	ccpPrnt		;display drive letter
+ A463 3A4199    	lda	usrNum		;A=user number
+ A466 FE0A      	cpi	10		;0-9?
+ A468 DA75A4    	jc	do1s		;yes, just do the 1's digit
+                
+ A46B 3E31      	mvi	a,'1'		;print the 10's digit
+ A46D CD8C8E    	call	ccpPrnt
+                
+ A470 3A4199    	lda	usrNum		;A=user number
+ A473 D60A      	sui	10		;get 1's digit alone
+                
+ A475 C630      do1s	adi	'0'		;convert 1's digit to ASCII
+ A477 C38C8E    	jmp	ccpPrnt		;display it and exit
+                
+                ;----------------------------------------------------------------------------
+                ; boot - Cold boot BIOS entry. CPM is already loaded in memory. Initialize
+                ;    serial ports, display welcome banner and enter the CCP.
+                ;----------------------------------------------------------------------------
+ A47A 310001    boot	lxi	sp,0100h	;init stack pointer
+                
+ A47D CD21A9    	call	serInit		;initialize serial ports and IOBYTE
+                
+ A480 CDA3A7    	call	dispMsg		;display welcome message
+ A483 0D0A0A    	db	CR,LF,LF
+ A486 3438      	db	MEMSIZE/10 + '0',MEMSIZE mod 10 + '0'
+ A488 4B2043502F	db	'K CP/M 2.2b v1.0',CR,LF
+ A49A 466F722041	db	'For Altair 8Mb Drive served through 88-2SIO',CR,LF,0
+                				;dispMsg returns with A=0
+ A4C8 320400    	sta	CDISK		;current CPM disk is drive zero
+ A4CB 320FAA    	sta	coldSt		;no longer in cold start
+                
+ A4CE CD1FA5    	call	initCpm		;common cold/warm boot CPM initialization
+                
+ A4D1 3A33A4    	lda	mode		;see if cold start command line requested
+ A4D4 E601      	ani	fCLDCMD
+ A4D6 CA038E    	jz	CCPBASE+3	;enter CCP and don't run command line
+                
+ A4D9 C3008E    	jmp	CCPBASE		;enter CCP with possible cmd line
+                
+                ;----------------------------------------------------------------------------
+                ; wBoot - Warm boot BIOS entry. Reload CPM from disk up to, but
+                ;    not including the BIOS. Re-enter CPM after loading.
+                ;----------------------------------------------------------------------------
+ A4DC 310001    wBoot	lxi	sp,0100h	;init stack pointer
+                
+ A4DF AF        	xra	a		;boot from drive zero
+ A4E0 3220AA    	sta	drvNum
+ A4E3 3222AA    	sta	trkNum+1	;set MSB of trkNum to zero
+                
+ A4E6 01032C    	lxi	b,WBSECS*256+WBSSEC    ;B=secs to read, C=starting sec
+ A4E9 21008E    	lxi	h,CCPBASE	;HL->CP/M load address
+                
+ A4EC 3221AA    wbTrk	sta	trkNum		;save track number to use (LSB)
+                
+                ; wbLoop - read sector loop for warm boot
+                
+ A4EF 2224AA    wbLoop	shld	dmaAddr		;set read destination
+ A4F2 79        	mov	a,c		;set sector number from C
+ A4F3 3223AA    	sta	secNum
+                
+ A4F6 C5        	push	b		;save sector count and number
+ A4F7 CD84A5    	call	read		;read next sector
+ A4FA C1        	pop	b
+ A4FB C2DCA4    	jnz	wBoot		;failed read, start over
+                	
+ A4FE 05        	dcr	b		;decrement total sector count
+ A4FF CA11A5    	jz	warmCpm		;warm boot is done, warm enter CP/M
+                	
+ A502 0C        	inr	c		;bump to next sector number
+ A503 3E20      	mvi	a,NUMSEC	;A=number of sectors in a track
+ A505 91        	sub	c		;all sectors in track done?
+ A506 C2EFA4    	jnz	wbLoop		;no, read next sector
+                	
+ A509 4F        	mov	c,a		;start with C=sector 0 on text track
+ A50A 3A21AA    	lda	trkNum		;increment track number
+ A50D 3C        	inr	a
+                
+ A50E C3ECA4    	jmp	wbTrk		;continue
+                
+ A511 CD1FA5    warmCpm	call	initCpm		;common warm/cold boot CPM initialization
+                
+ A514 3A33A4    	lda	mode		;see if warm start command line requested
+ A517 E602      	ani	fWRMCMD
+ A519 CA038E    	jz	CCPBASE+3	;enter CCP and don't run command line
+                
+ A51C C3008E    	jmp	CCPBASE		;enter CCP with possible cmd line
+                
+                ;----------------------------------------------------------------------------
+                ; initCpm - Initialization for CPM that is common to both warm
+                ;    boot and cold boot.
+                ;----------------------------------------------------------------------------
+ A51F 218000    initCpm	lxi	h,DEFDMA	;set the default dma address (80h)
+ A522 2224AA    	shld	dmaAddr
+                
+ A525 3EC3      	mvi	a,JMP		;8080 "jump" opcode
+ A527 320000    	sta	WBOOTV		;store in 1st byte of warm boot vector
+ A52A 320500    	sta	BDOSV		;and 1st byte of bdos entry vector
+                
+ A52D 2103A4    	lxi	h,wbJump	;get the warm boot jump address
+ A530 220100    	shld	WBOOTV+1	;and put it after the jump
+                
+ A533 210696    	lxi	h,BDOSENT	;BDOS entry address
+ A536 220600    	shld	BDOSV+1		;put it after the jump opcode
+                
+ A539 3A0400    	lda	CDISK		;get current disk number
+ A53C 4F        	mov	c,a		;pass it to CPM in register C
+ A53D C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; selDsk - Select Disk BIOS entry. C contains the disk number to select.
+                ;    Validate the disk number and return a pointer to the disk parameter
+                ;    header in HL. Zero is returned in HL for invalid drive number. The
+                ;    disk number is stored in drvNum. No drive activity takes place.
+                ;
+                ; On Entry
+                ;    C = disk number to select (or FFh, see Extended Functions below)
+                ;
+                ; On Exit
+                ;    drvNum = disk number to select
+                ;    Success: HL->DPH for this drive. Error: HL=0
+                ;    Clobbers A,D,E,H,L
+                ;----------------------------------------------------------------------------
+                ; selDsk is also used as the "Extended Function" entry point. If a drive
+                ;    number of FFh is passed in C, then this call is an extended function
+                ;    request and not a disk select request. In this case:
+                ;
+                ; On Entry
+                ;    C = FFh (extended function request)
+                ;    B = extended function number (see list below)
+                ;
+                ; On Exit
+                ;    H = 0, L = number of functions supported. This return value is neither
+                ;	the "invalid drive" response (HL=0) or a valid DPH pointer when a
+                ;    	drive is selected. This allows the caller to detect whether a
+                ;	BIOS supports extended functions or not.
+                ;    Z flag set true if the extended function executed without error, Z flag
+                ;	false otherwise.
+                ;    Clobbers All
+                ;
+                ;    Extended Functions supported by this BIOS:
+                ;	00h - Invalidate and flush track buffer.
+                ;----------------------------------------------------------------------------
+ A53E 210000    selDsk	lxi	h,0		;init HL=0 for invalid drive request
+                
+ A541 0C        	inr	c		;test for drive number of 0FFh
+ A542 C24CA5    	jnz	notExt		;not an extended function request
+                
+ A545 2C        	inr	l		;H=0, L=1 (number of functions supported)
+ A546 78        	mov	a,b		;A=extended function code
+ A547 B7        	ora	a		;code 0 = flush track buffer?
+ A548 CC28A7    	cz	invFlsh		;yes, invalidate and flush track buffer
+ A54B C9        	ret			;exit with HL=1 and proper zero status
+                
+ A54C 79        notExt	mov	a,c		;A=drive number + 1
+ A54D 3D        	dcr	a		;A=drive number
+ A54E FE04      	cpi	NUMDISK		;verify drive number less than number of disks
+ A550 D0        	rnc			;invalid drive number, return with HL=0=error
+                
+ A551 3220AA    	sta	drvNum		;save new drive number
+                
+ A554 07        	rlc			;compute disk parameter header address
+ A555 07        	rlc			;   as (16*drvNum) + dpHead
+ A556 07        	rlc
+ A557 07        	rlc			;A=16*drvNum
+                
+ A558 2181A9    	lxi	h,dpHead  	;HL->start of disk parameter headers
+ A55B 5F        	mov	e,a
+ A55C 1600      	mvi	d,0
+ A55E 19        	dad	d		;HL->DPH for the passed drive number
+ A55F C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; home - Home BIOS entry. Set trkNum to zero. No drive activity takes place.
+                ;
+                ; On Entry
+                ;
+                ; On Exit
+                ;    trkNum set to zero
+                ;    Clobbers A
+                ;----------------------------------------------------------------------------
+ A560 AF        home	xra	a		;set trkNum to zero
+ A561 3221AA    	sta	trkNum
+ A564 3222AA    	sta	trkNum+1
+ A567 C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; setTrk - Set Track BIOS entry. BC contains the desired track number.
+                ;    The track number is saved in trkNum for later use.
+                ;
+                ; On Entry
+                ;    BC = track number to set
+                ;
+                ; On Exit
+                ;    trkNum = track specified in BC
+                ;    Clobbers A
+                ;----------------------------------------------------------------------------
+ A568 78        setTrk	mov	a,b		;save 16 bit track number
+ A569 3222AA    	sta	trkNum+1	;MSB
+ A56C 79        	mov	a,c		;LSB
+ A56D 3221AA    	sta	trkNum
+ A570 C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; setSec - Set Sector BIOS entry. C contains the 1-indexed CPM physical 
+                ;   sector. Saved in secNum as a zero-indexed value.  
+                ;
+                ; On Entry
+                ;    C = 1-indexed sector number to set
+                ;
+                ; On Exit
+                ;    secNum = zero-indexed sector number
+                ;    Clobbers A
+                ;----------------------------------------------------------------------------
+ A571 79        setSec	mov	a,c		;A=1-indexed sector number
+ A572 3D        	dcr	a		;convert to zero indexed
+ A573 3223AA    	sta	secNum
+ A576 C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; setDma - Set DMA BIOS entry. BC contains the address for reading or
+                ;    writing sector data for subsequent I/O operations. The address is
+                ;    stored in dmaAddr.
+                ;
+                ; On Entry
+                ;    BC = I/O buffer address
+                ;
+                ; On Exit
+                ;    dmaAddr = address specified in BC
+                ;    Clobbers H,L
+                ;----------------------------------------------------------------------------
+ A577 60        setDma	mov	h,b		;save buffer address passed in BC
+ A578 69        	mov	l,c
+ A579 2224AA    	shld	dmaAddr
+ A57C C9        	ret
+                	
+                ;----------------------------------------------------------------------------
+                ; secTran - Sector translation BIOS entry. Convert zero-indexed logical 
+                ;    sector number in BC to a CPM one-indexed physical sector number in HL
+                ;    based on the translate table passed in DE.
+                ;
+                ; On Entry
+                ;    BC = logical sector number
+                ;    DE->sector translate table for selected drive
+                ;
+                ; On Exit
+                ;    HL = physical sector number
+                ;    Clobbers B,D,E,H,L
+                ;----------------------------------------------------------------------------
+ A57D EB        secTran	xchg			;HL->translate table
+ A57E 0600      	mvi	b,0		;make sure msb of sector is zero
+ A580 09        	dad	b		;HL->translated sector num
+ A581 6E        	mov	l,m		;L=lsb of sector
+ A582 60        	mov	h,b		;H=0=msb of sector
+ A583 C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; read - Read sector BIOS entry. Read one sector using the drvNum, 
+                ;    trkNum, secNum, and dmaAddr previously specified.
+                ;
+                ; On Entry
+                ;    drvNum = drive to read from
+                ;    trkNum = track to read from
+                ;    secNum = sector number to read (0-31)
+                ;    dmaAddr = address of buffer to read into
+                ;
+                ; On Exit
+                ;    If read successful
+                ;	sector read into (dmaAddr)
+                ;	HL = (dmaAddr) + CSECLEN
+                ;	A=0, Z flag set true
+                ;    Else
+                ;	A=1, Z flag set false
+                ;    Interrupts enabled
+                ;    Clobbers all
+                ;----------------------------------------------------------------------------
+ A584 CD82A6    read	call	ckFlush		;flush track buffer if needed
+                
+ A587 CD2CA6    	call	readTrk		;fill track buffer if needed
+ A58A C290A5    	jnz	exitDio		;track read error, exit
+                	
+ A58D CDA1A5    	call	movRead		;move sector to (dmaAddr)
+                
+                exitDio
+ A590 3E00      	mvi	a,0		;if zero is true, return zero
+ A592 C8        	rz
+                
+ A593 3C        	inr	a		;else return A<>0, Z false
+ A594 C9        	ret
+                	
+                ;----------------------------------------------------------------------------
+                ; write - Write sector BIOS entry. Write one sector using the drvNum,
+                ;    trkNum, secNum and dmaAddr specified. 
+                ;
+                ; On Entry
+                ;    drvNum = drive to write
+                ;    trkNum = track to write
+                ;    secNum = sector number to write (0-31)
+                ;    dmaAddr = address of buffer to write from
+                ;
+                ; On Exit
+                ;    If successful
+                ;	sector written to trkBuf from (dmaAddr)
+                ;	A=0, Z flag set true
+                ;    Else
+                ;	A=1, Z flag set false
+                ;    Interrupts enabled
+                ;    Clobbers all
+                ;----------------------------------------------------------------------------
+ A595 CD82A6    write	call	ckFlush		;flush track buffer if needed
+                
+ A598 CD2CA6    	call	readTrk		;fill track buffer if needed
+ A59B C290A5    	jnz	exitDio		;track read error, exit
+                
+ A59E C3C7A5    	jmp	movWrt		;move (dmaAddr) to sector and exit
+                	
+                ;----------------------------------------------------------------------------
+                ; movRead - Move sector data from track buffer to (dmaAddr) for a
+                ;    CPM read request
+                ;
+                ; On Entry
+                ;    trkNum = track to read
+                ;    secNum = sector number to read (0-31)
+                ;    dmaAddr = address of buffer to read into
+                ;
+                ; On Exit
+                ;    If successful (good sector)
+                ;	sector data moved to (dmaAddr), Z flag set true
+                ;	HL = (dmaAddr) + CSECLEN
+                ;    Else (sector flagged as bad)
+                ;	Z flag set false
+                ;    Clobbers all
+                ;----------------------------------------------------------------------------
+ A5A1 CD1AA6    movRead	call	altSkew		;secNum to hard sector in A
+ A5A4 CD34A9    	call	dSecAdr		;HL->sector in trkBuf
+                	
+ A5A7 110700    	lxi	d,DATDATA	;DE=offset to data portion of sector
+ A5AA 3A21AA    	lda	trkNum		;on a data track?
+ A5AD E67F      	ani	07Fh
+ A5AF FE06      	cpi	DATATRK
+ A5B1 D2B7A5    	jnc	mrMove		;yes, data track (DE already correct)
+                	
+ A5B4 110300    	lxi	d,SYSDATA	;DE=offset to data portion of sector
+                
+ A5B7 19        mrMove	dad	d		;HL->data portion of sector
+ A5B8 EB        	xchg			;DE->data portion of sector
+ A5B9 2A24AA    	lhld	dmaAddr		;HL->destination for data
+ A5BC 0680      	mvi	b,CSECLEN	;B=number of bytes to move
+                	
+ A5BE 1A        mrLoop	ldax	d		;move sector from trkBuf to (dmaAddr) 
+ A5BF 77        	mov	m,a
+ A5C0 23        	inx	h		;increment pointers
+ A5C1 13        	inx	d
+ A5C2 05        	dcr	b		;loop count
+ A5C3 C2BEA5    	jnz	mrLoop 
+                
+ A5C6 C9        	ret			;exit with zero	status
+                	
+                ;----------------------------------------------------------------------------
+                ; movWrt - Move sector data from (dmaAddr) to track buffer and create 
+                ;    metadata for the sector for a CPM write request.
+                ;
+                ; On Entry
+                ;    trkNum = track to write
+                ;    secNum = sector number to write (0-31)
+                ;    dmaAddr = address of buffer to write from
+                ;
+                ; On Exit
+                ;    Sector data moved to trkBuf from (dmaAddr)
+                ;    A=0, Z status true
+                ;    Clobbers all
+                ;----------------------------------------------------------------------------
+ A5C7 CD1AA6    movWrt	call	altSkew		;secNum to hard sector in A
+ A5CA CD34A9    	call	dSecAdr		;HL->sector in trkBuf
+                	
+ A5CD 3A21AA    	lda	trkNum		;A=LSB of track
+ A5D0 F680      	ori	80h		;set sync bit
+ A5D2 77        	mov	m,a		;set track in sector
+                	
+ A5D3 23        	inx	h		;HL->byte after track
+ A5D4 FE86      	cpi	DATATRK+80h	;on a system or data track?
+ A5D6 D2E9A5    	jnc	wDatTrk		;data track 6-76 (mini disk 4-34)
+                
+                ; Create Altair sector for system tracks 0-5
+                
+ A5D9 AF        	xra	a		;put 0100h (16 bit) at offset 1,2
+ A5DA 77        	mov	m,a
+ A5DB 23        	inx	h		;HL->offset 2
+ A5DC 3C        	inr	a		;A=1
+ A5DD 77        	mov	m,a
+                	
+ A5DE 23        	inx	h		;HL->128 byte CPM sector in Altair sector
+ A5DF CD07A6    	call	mwMove		;move (dmaAddr) to sector in trkBuf
+                	
+ A5E2 36FF      	mvi	m,0FFh		;offset 131 is stop byte (0FFh)
+                	
+ A5E4 23        	inx	h		;offset 132 is checksum
+ A5E5 70        	mov	m,b		;store checksum at offset 132
+                	
+ A5E6 C300A6    	jmp	mwExit		;exit
+                
+                ; wDatTrk- Create Altair sector for tracks 6-76
+                
+ A5E9 3A23AA    wDatTrk	lda	secNum		;A=sector before Altair skew
+ A5EC 77        	mov	m,a		;store Altair logical sector number
+                	
+ A5ED 23        	inx	h		;HL->offset 2 in sector
+ A5EE AF        	xra	a		;store zero at offsets 2-6
+ A5EF 77        	mov	m,a		;offset 2
+                	
+ A5F0 23        	inx	h
+ A5F1 77        	mov	m,a		;zero at offset 3
+                	
+ A5F2 23        	inx	h
+ A5F3 E5        	push	h		;save address of offset 4 = checksum
+                	
+ A5F4 23        	inx	h
+ A5F5 77        	mov	m,a		;zero at offset 5
+                	
+ A5F6 23        	inx	h
+ A5F7 77        	mov	m,a		;zero at offset 6
+                	
+ A5F8 23        	inx	h		;HL->128 byte CPM sector in Altair sector
+ A5F9 CD07A6    	call	mwMove		;move (dmaAddr) to sector in trkBuf
+                
+ A5FC 36FF      	mvi	m,0FFh		;offset 135 is stop byte (0FFh)
+                	
+ A5FE E1        	pop	h		;HL->checksum byte in Altair sector
+ A5FF 70        	mov	m,b		;store the checksum
+                	
+                ; mwExit - set dirty flag true, return success status
+                
+ A600 3EFF      mwExit	mvi	a,0FFh		;set dirty flag true
+ A602 321BAA    	sta	bfDirty
+                	
+ A605 AF        	xra	a		;return success status
+ A606 C9        	ret
+                
+                ;------------------------------------------------------------------------------
+                ; mwMove - Move sector buffer (128 bytes) from (dmaAddr) to (HL) as part
+                ;   of a CPM write command. Compute checksum on all bytes moved and return
+                ;   the checksum in B.
+                ;
+                ; On Entry
+                ;    HL->destination sector in trkBuf
+                ;    dmaAddr = address of buffer to move from
+                ;
+                ; On Exit
+                ;    128 bytes moved from (dmaAddr) to (HL)
+                ;    HL = HL + 128
+                ;    B = checksum of the 128 bytes moved
+                ;    Clobbers all
+                ;------------------------------------------------------------------------------
+ A607 EB        mwMove	xchg			;DE->destination CPM sector in trkBuf
+ A608 2A24AA    	lhld	dmaAddr		;HL->source buffer
+ A60B 018000    	lxi	b,CSECLEN	;B=checksum (0), C=128 byte count
+                	
+ A60E 7E        mwLoop	mov	a,m		;move from (HL) to (DE)
+ A60F 12        	stax	d
+                	
+ A610 80        	add	b		;add byte to checksum
+ A611 47        	mov	b,a
+                	
+ A612 13        	inx	d		;increment both pointers
+ A613 23        	inx	h
+ A614 0D        	dcr	c		;decrement character count
+ A615 C20EA6    	jnz	mwLoop		;loop until count = 0
+                	
+ A618 EB        	xchg			;return with buffer pointer in HL	
+ A619 C9        	ret
+                	
+                ;----------------------------------------------------------------------------
+                ; altSkew - Perform Altair skew on the sector number in secNum and return
+                ;    the result in A. The skew is based on the track as:
+                ;
+                ;	Tracks 0-5, secOut = secIn
+                ;	Tracks 6-76, secOut = (secIn * 17) MOD 32
+                ;
+                ;    The skew computation for tracks 6-76 is implemented as:
+                ;	secOut = secIn if secIn is even
+                ;	secOut = secIn XOR 10h if secIn is odd
+                ;
+                ; On Entry
+                ;    trkNum = current track
+                ;    secNum = sector number (0-31)
+                ;
+                ; On Exit
+                ;    A = sector number after Altair skew
+                ;    Clobbers A,B
+                ;----------------------------------------------------------------------------	
+ A61A 3A21AA    altSkew	lda	trkNum		;on a data track?
+ A61D E67F      	ani	7Fh
+ A61F FE06      	cpi	DATATRK
+ A621 3A23AA    	lda	secNum		;A=unmodified sector number
+ A624 D8        	rc			;system track, no change to sector
+                	
+ A625 47        	mov	b,a		;save secNum in B
+ A626 0F        	rrc			;test for even/odd
+ A627 78        	mov	a,b		;restore secNum in A
+ A628 D0        	rnc			;return with secNum if even
+                	
+ A629 EE10      	xri	10h		;else translate as in comments above
+ A62B C9        	ret
+                		
+                ;----------------------------------------------------------------------------
+                ; readTrk- read full track into track buffer if the requested 
+                ;    drive (drvNum) or track (trkNum) does not match the buffered
+                ;    drive (bfDrive) or buffered track (bfTrack). The status byte
+                ;    at the start of each sector is set to zero if the sector is
+                ;    good, non-zero if the sector couldn't be read.
+                ;
+                ; On Entry
+                ;    drvNum = drive to read
+                ;    trkNum = track to read
+                ;    bfDrive = drive from which trkBuf was filled
+                ;    bfTrack = track from which trkBuf was filled
+                ;
+                ; On Exit
+                ;    trkNum on drvNum read into trkBuf
+                ;    Zero true if track read or already there, zero false otherwise
+                ;    Clobbers all
+                ;----------------------------------------------------------------------------
+ A62C 211CAA    readTrk	lxi	h,bfDrive	;HL->buffered drive number
+                
+ A62F 3A20AA    	lda	drvNum		;A=requested drive
+ A632 BE        	cmp	m		;same drive buffered?
+ A633 C244A6    	jnz	rtNew		;drive doesn't match, need a new track
+                
+ A636 23        	inx	h		;HL->LSB of buffered track
+ A637 3A21AA    	lda	trkNum		;A=LSB of requested track
+ A63A BE        	cmp	m		;same track buffered?
+ A63B C244A6    	jnz	rtNew		;no, different track, need a new track
+                
+ A63E 23        	inx	h		;HL->MSB of buffered track
+ A63F 3A22AA    	lda	trkNum+1	;A=MSB of requested track
+ A642 BE        	cmp	m		;same track buffered?
+ A643 C8        	rz			;yes, already have this buffer
+                
+                ; rtNew - New track needs to be read
+                
+ A644 3EFF      rtNew	mvi	a,UNDEF		;invalidate buffered data
+ A646 321CAA    	sta	bfDrive
+                	
+ A649 3E06      	mvi	a,RDTRIES	;init restore/seek try counter
+ A64B 322FAA    	sta	skRetry
+                	
+                				;E=sectors remaining to fill
+ A64E 3A20AA    rtRtry	lda	drvNum		;A=drive to read
+ A651 2121AA    	lxi	h,trkNum	;BC=track to read
+ A654 4E        	mov	c,m
+ A655 23        	inx	h
+ A656 46        	mov	b,m
+ A657 21FFA9    	lxi	h,readCmd	;send read command to server
+ A65A CD33A7    	call	srvrCmd
+                
+ A65D 21F6AC    	lxi	h,trkBuf	;receive track data into trkBuf
+ A660 112011    	lxi	d,TRKLEN	;length to read
+ A663 CD6AA7    	call	srvrRcv
+ A666 C279A6    	jnz	rtErr
+                
+ A669 3A20AA    	lda	drvNum		;set the buffered drive number
+ A66C 321CAA    	sta	bfDrive	
+ A66F 321FAA    	sta	bfDrvSv		;save copy of the drive number
+                
+ A672 2A21AA    	lhld	trkNum		;set the buffered track number
+ A675 221DAA    	shld	bfTrack
+                
+ A678 C9        	ret			;exit with Z flag true
+                
+ A679 2126AA    rtErr	lxi	h,rtryCnt	;else retry
+ A67C 35        	dcr	m
+ A67D C24EA6    	jnz	rtRtry
+                
+ A680 34        	inr	m		;exit with Z flag false
+ A681 C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; ckFlush - Check if track buffer should be flushed. This
+                ;    function must be called before any drive selection or seek
+                ;    operation. The buffer is flushed if the bfDirty flag is
+                ;    set and the drive or track number are different than the
+                ;    buffered track.
+                ;
+                ; On Entry
+                ;    Drive still selected and on same track as in trkBuf
+                ;    drvNum, trkNum updated for the new I/O call
+                ;
+                ; On Exit
+                ;    Zero true for no error, zero false if write error occured
+                ;    Clobbers all
+                ;----------------------------------------------------------------------------
+ A682 3A1BAA    ckFlush	lda	bfDirty		;see if track buffer is dirty
+ A685 B7        	ora	a
+ A686 C8        	rz			;no, exit with Z set
+                
+ A687 211CAA    	lxi	h,bfDrive	;HL->bfDrive
+ A68A 3A20AA    	lda	drvNum		;A=requested drive number
+ A68D BE        	cmp	m		;same drive?
+ A68E C29FA6    	jnz	wrtTrk		;no, flush
+                
+ A691 23        	inx	h		;HL->LSB of bfTrack
+ A692 3A21AA    	lda	trkNum		;A=LSB of requested track number
+ A695 BE        	cmp	m		;same track?
+ A696 C29FA6    	jnz	wrtTrk		;no, flush
+                
+ A699 23        	inx	h		;HL->MSB of bfTrack
+ A69A 3A22AA    	lda	trkNum+1	;A=MSB of requested track number
+ A69D BE        	cmp	m		;same track?
+ A69E C8        	rz			;yes, no need to flush
+                
+ A69F AF        wrtTrk	xra	a		;clear buffer dirty flag
+ A6A0 321BAA    	sta	bfDirty
+ A6A3 3E03      	mvi	a,WRTRIES	;init retry counter
+ A6A5 3226AA    	sta	rtryCnt
+                
+ A6A8 3A1FAA    wtRetry	lda	bfDrvSv		;A=buffered data drive number
+ A6AB 211DAA    	lxi	h,bfTrack	;BC=buffered data track number
+ A6AE 4E        	mov	c,m
+ A6AF 23        	inx	h
+ A6B0 46        	mov	b,m
+ A6B1 2107AA    	lxi	h,wrtCmd	;send write command to server
+ A6B4 CD33A7    	call	srvrCmd
+                
+ A6B7 2127AA    	lxi	h,cmdResp	;receive write response
+ A6BA 110800    	lxi	d,CMDLEN
+ A6BD CD6AA7    	call	srvrRcv
+ A6C0 C204A7    	jnz	wtErr		;error	
+                
+ A6C3 3A27AA    	lda	cmdResp		;verify 'WRIT' received
+ A6C6 FE57      	cpi	'W'
+ A6C8 C204A7    	jnz	wtErr
+ A6CB 3A28AA    	lda	cmdResp+1
+ A6CE FE52      	cpi	'R'
+ A6D0 C204A7    	jnz	wtErr
+                
+ A6D3 3A2BAA    	lda	crCode		;A=response code
+ A6D6 B7        	ora	a		;zero = 'OK'
+ A6D7 C204A7    	jnz	wtErr
+                
+ A6DA 21F6AC    	lxi	h,trkBuf	;send track buffer to write	
+ A6DD 112011    	lxi	d,TRKLEN
+ A6E0 CD44A7    	call	srvrSnd
+                
+ A6E3 2127AA    	lxi	h,cmdResp	;receive write response
+ A6E6 110800    	lxi	d,CMDLEN
+ A6E9 CD6AA7    	call	srvrRcv
+ A6EC C204A7    	jnz	wtErr		;error	
+                
+ A6EF 3A27AA    	lda	cmdResp		;verify 'WSTA' received
+ A6F2 FE57      	cpi	'W'
+ A6F4 C204A7    	jnz	wtErr
+ A6F7 3A28AA    	lda	cmdResp+1
+ A6FA FE53      	cpi	'S'
+ A6FC C204A7    	jnz	wtErr
+                
+ A6FF 3A2BAA    	lda	crCode		;A=response code
+ A702 B7        	ora	a		;zero = 'OK'
+ A703 C8        	rz
+                
+ A704 2126AA    wtErr	lxi	h,rtryCnt	;decrement the write retry counter
+ A707 35        	dcr	m
+ A708 C2A8A6    	jnz	wtRetry		;retry the write
+                
+ A70B CDA3A7    	call	dispMsg
+ A70E 0D0A44656C	db	CR,LF,'Delayed Write Error', CR, LF, 0
+                
+ A726 3C        	inr	a		;dispMsg returns zero
+ A727 C9        	ret			;exit with non-zero
+                
+                ;-------------------------------------------------------------------
+                ; invFlush - Invalidate and flush the track buffer.
+                ;    Console input is used as an idle indicator and as a good time
+                ;    to flush a dirty track buffer, so the conIn function calls this
+                ;    subroutine. Even if not flushed, the track buffer is invalidated
+                ;    to force a track read on the next disk I/O request. This helps
+                ;    catch a disk swap.
+                ;
+                ; On Entry:
+                ;    Same drive is on the same track as buffered in trkBuf
+                ;
+                ; On Exit:
+                ;    Track buffer written if required and invalidated.
+                ;    Head unloaded
+                ;    Z set for no error, Z cleared if write error occured.
+                ; Clobbers all except HL
+                ;-------------------------------------------------------------------
+ A728 3EFF      invFlsh	mvi	a,UNDEF		;invalidate track buffer
+ A72A 321CAA    	sta	bfDrive
+                
+ A72D E5        	push	h		;preserve HL in case conIn caller expects it
+ A72E CD82A6    	call	ckFlush		;flush the track if needed
+ A731 E1        	pop	h
+                
+ A732 C9        	ret
+                	
+                ;------------------------------------------------------------------------------
+                ; srvrCmd - Send command pointed to by HL to the serial disk server.
+                ;    Computes and sends the checksum as well.
+                ;
+                ; On Entry:
+                ;    HL->command string to send
+                ;    A=Drive number
+                ;    BC=Track number
+                ;
+                ; On Exit:
+                ;
+                ; Clobbers all
+                ;------------------------------------------------------------------------------
+ A733 E5        srvrCmd	push	h		;preserve command pointer
+ A734 07        	rlc			;put drive in upper nibble
+ A735 07        	rlc
+ A736 07        	rlc
+ A737 07        	rlc
+ A738 110500    	lxi	d,rcDrive-readCmd    ;DE=offset to drive number
+ A73B 19        	dad	d
+ A73C B0        	ora	b		;track number if lower nibble
+ A73D 77        	mov	m,a		;store drive and track number in command
+                
+ A73E 2B        	dcx	h		;move to track number
+ A73F 71        	mov	m,c		;store track number in command
+                	
+ A740 E1        	pop	h		;restore command pointer
+ A741 110800    	lxi	d,CMDLEN	;DE=length to send
+                				;fall into srvrSnd
+                
+                ;------------------------------------------------------------------------------
+                ; srvrSnd - Send a data buffer to the serial disk server. Computes and
+                ;    sends the checksum as well.
+                ;
+                ; On Entry:
+                ;    HL points to the buffer to send
+                ;    DE contains the length of the buffer
+                ;
+                ; On Exit:
+                ;
+                ; Clobbers all
+                ;------------------------------------------------------------------------------
+ A744 010000    srvrSnd	lxi	b,0		;BC=checksum
+                
+ A747 7E        ssLoop	mov	a,m		;A=byte to send
+ A748 81        	add	c		;update checksum LSB
+ A749 4F        	mov	c,a		
+ A74A 3E00      	mvi	a,0
+ A74C 88        	adc	b		;MSB
+ A74D 47        	mov	b,a	
+                
+ A74E 7E        	mov	a,m		;A=byte to send
+ A74F CD5EA7    	call	ssByte		;server send byte
+ A752 23        	inx	h		;point to next byte
+ A753 1B        	dcx	d		;decrement byte count
+ A754 7A        	mov	a,d		;all done?
+ A755 B3        	ora	e
+ A756 C247A7    	jnz	ssLoop		;loop until zero
+                
+                ; Send checksum (2 bytes)
+                
+ A759 79        	mov	a,c		;LSB of checksum
+ A75A CD5EA7    	call	ssByte
+ A75D 78        	mov	a,b		;MSB of checksum
+                				;fall into ssByte
+                
+                ;-------------------------------------------------------------------
+                ; ssByte - Send a single byte from A to the serial disk server
+                ;-------------------------------------------------------------------
+ A75E F5        ssByte	push	psw		;preserve char to send
+                	
+ A75F DB12      ssbLoop	in	SRVRCTL		;loop until OK to send
+ A761 E602      	ani	SIOTDRE	
+ A763 CA5FA7    	jz	ssbLoop
+                
+ A766 F1        	pop	psw		;A=byte to send
+ A767 D313      	out	SRVRDAT
+ A769 C9        	ret
+                
+                ;------------------------------------------------------------------------------
+                ; srvrRcv - Receive a data buffer from the serial disk server. Computes and
+                ;    verifies the checksum as well.
+                ;
+                ; On Entry:
+                ;    HL points to the buffer to receive
+                ;    DE contains the length of the buffer
+                ;
+                ; On Exit:
+                ;    Zero true if received without error
+                ;    Zero false for timeout or checksum error
+                ; Clobbers all
+                ;------------------------------------------------------------------------------
+ A76A 010000    srvrRcv	lxi	b,0		;compute checksum in BC
+                
+ A76D CD8BA7    srLoop	call	srByte		;get a byte
+ A770 C0        	rnz			;timeout error
+ A771 77        	mov	m,a		;save byte in the buffer
+                
+ A772 81        	add	c		;update checksum
+ A773 4F        	mov	c,a
+ A774 3E00      	mvi	a,0
+ A776 88        	adc	b
+ A777 47        	mov	b,a
+                
+ A778 23        	inx	h		;increment buffer pointer
+ A779 1B        	dcx	d		;decrement byte counter
+ A77A 7A        	mov	a,d
+ A77B B3        	ora	e
+ A77C C26DA7    	jnz	srLoop		;loop until zero
+                
+                ; Receive and compare 16 bit checksum
+                
+ A77F CD8BA7    	call	srByte		;get LSB of checksum
+ A782 C0        	rnz			;timeout
+ A783 B9        	cmp	c		;match?
+ A784 C0        	rnz			;no
+                		
+ A785 CD8BA7    	call	srByte		;get MSB of checksum
+ A788 C0        	rnz			;timeout
+ A789 B8        	cmp	b		;match?
+ A78A C9        	ret			;return with status
+                
+                ;-------------------------------------------------------------------
+                ; srByte - Receive a byte from the server with 1 second timeout.
+                ;    Returns zero false for timeout, else true.
+                ;-------------------------------------------------------------------
+ A78B C5        srByte	push	b		;preserve BC
+ A78C 01C3A2    	lxi	b,41667		;1 second (48 cycles, 24us per loop)
+                	
+ A78F DB12      srbLoop	in	SRVRCTL		;(10)
+ A791 0F        	rrc			;(4)
+ A792 DA9EA7    	jc	srbNew		;(10)
+                
+ A795 0B        	dcx	b		;(5)
+ A796 78        	mov	a,b		;(5)
+ A797 B1        	ora	c		;(4)
+ A798 C28FA7    	jnz	srbLoop		;(10)
+                
+ A79B C1        	pop	b
+ A79C 3C        	inr	a		;zero false for timeout
+ A79D C9        	ret
+                
+ A79E C1        srbNew	pop	b		;restore BC
+ A79F AF        	xra	a		;zero true
+ A7A0 DB13      	in	SRVRDAT		;get and return the byte
+ A7A2 C9        	ret
+                
+                ;------------------------------------------------------------------------------
+                ; dispMsg - Display the null-terminated string following the dispMsg call
+                ;
+                ; On Entry SP->message
+                ;
+                ; On Exit
+                ;    Clobbers C,H,L
+                ;------------------------------------------------------------------------------
+ A7A3 E1        dispMsg	pop	h		;HL->string
+                
+ A7A4 7E        dmLoop	mov	a,m		;A=next character
+ A7A5 23        	inx	h		;bump string pointer
+ A7A6 B7        	ora	a		;null terminator?
+ A7A7 CAB1A7    	jz	dmExit		;yes, exit
+                
+ A7AA 4F        	mov	c,a		;conOut needs character in C
+ A7AB CDD1A7    	call	conOut		;send the character
+ A7AE C3A4A7    	jmp	dmLoop
+                
+ A7B1 E9        dmExit	pchl			;return past message string
+                
+                ;---------------------------------------------------------------------------
+                ;  CON device I/O
+                ;---------------------------------------------------------------------------
+                
+                ; conSt - Console status BIOS entry point. Return FFh if character ready,
+                ;    return zero otherwise. 
+                
+ A7B2 0601      conSt	mvi	b,SHFTCON	;B=console IOBYTE alignment shift count
+ A7B4 CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A7B7 53A8      	dw	sioSt		;TTY use SIO at I/O address 0
+ A7B9 43A8      	dw	sio1St		;CRT use 2SIO port 1
+ A7BB 21A8      	dw	batchSt		;BAT indirect through RDR logical device
+ A7BD 4BA8      	dw	sio2St		;UC1 use 2SIO port 2
+                
+                ; conIn - Console input BIOS entry point. Wait for console input and
+                ;    return character in A. Console input is used as an idle indicator
+                ;    and as a good time to flush a dirty track buffer, unload the head, 
+                ;    and invalidate the track buffer.
+                
+ A7BF CD28A7    conIn	call	invFlsh		;invalidate and flush track buffer
+                	
+ A7C2 0601      	mvi	b,SHFTCON	;B=console IOBYTE alignment shift count
+ A7C4 0E7F      	mvi	c,07Fh		;C=AND mask for input byte
+ A7C6 CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A7C9 7BA8      	dw	sioIn		;TTY use SIO at I/O address 0
+ A7CB 67A8      	dw	sio1In		;CRT use 2SIO port 1
+ A7CD EBA7      	dw	reader		;BAT indirect through RDR logical device
+ A7CF 71A8      	dw	sio2In		;UC1 use 2SIO port 2
+                
+                ; conOut - Console output BIOS entry point. Output the character in C.
+                ;   If the sndNull flags is true (i.e., it was determined during cold start
+                ;   that the console is a Teletype), then follow CR with a null.
+                
+ A7D1 CDDEA7    conOut	call	doConO		;send the character passed in C
+                
+ A7D4 3A35A4    	lda	sndNull		;sending null for CR?
+ A7D7 B7        	ora	a
+ A7D8 C8        	rz			;no, exit
+                	
+ A7D9 79        	mov	a,c		;was character a CR?
+ A7DA D60D      	sui	CR
+ A7DC C0        	rnz			;no, exit
+                	
+ A7DD 4F        	mov	c,a		;put a zero in C and send it
+                
+ A7DE 0601      doConO	mvi	b,SHFTCON	;B=console IOBYTE alignment shift count
+ A7E0 CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A7E3 ECA8      	dw	sioOut		;TTY use SIO at I/O address 0
+ A7E5 B0A8      	dw	sio1Out		;CRT use 2SIO port 1
+ A7E7 14A8      	dw	list		;BAT indirect through LST logical device
+ A7E9 CEA8      	dw	sio2Out		;UC1 use 2SIO port 2
+                
+                ;---------------------------------------------------------------------------
+                ; RDR device - Reader input character BIOS entry point. Return in A
+                ;---------------------------------------------------------------------------
+ A7EB 0607      reader	mvi	b,SHFTRDR	;B=reader IOBYTE alignment shift count
+ A7ED 0EFF      	mvi	c,0FFh		;C=AND mask for input byte
+ A7EF CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A7F2 7BA8      	dw	sioIn		;TTY SIO at I/O address 0
+ A7F4 67A8      	dw	sio1In		;PTR use 2SIO port 1
+ A7F6 85A8      	dw	acrIn		;UR1 use cassette port (SIO 6/7)
+ A7F8 71A8      	dw	sio2In		;UR2 use 2SIO port 2 
+                
+                ;---------------------------------------------------------------------------
+                ; PUN device - Punch output character BIOS entry point. Byte to send in C.
+                ;---------------------------------------------------------------------------
+ A7FA 0605      punch	mvi	b,SHFTPUN	;B=punch IOBYTE alignment shift count
+ A7FC CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A7FF ECA8      	dw	sioOut		;TTY SIO at I/O address 0
+ A801 B0A8      	dw	sio1Out		;PTP use 2SIO port 1
+ A803 0AA9      	dw	acrOut		;UP1 use cassette port (SIO 6/7)
+ A805 CEA8      	dw	sio2Out		;UP2 use 2SIO port 2
+                
+                ;---------------------------------------------------------------------------
+                ;  LST device I/O
+                ;---------------------------------------------------------------------------
+                
+                ; listSt - List output test BIOS entry point. Return 0FFh if list device
+                ;    is ready, 0 if not ready
+                
+ A807 0603      listSt	mvi	b,SHFTLST	;B=list IOBYTE alignment shift count
+ A809 CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A80C A6A8      	dw	sioOSt		;TTY use SIO at I/O address 0
+ A80E 8EA8      	dw	sio1OSt		;CRT use 2SIO port 1
+ A810 9EA8      	dw	lpcOSt		;LPT use LPC board
+ A812 96A8      	dw	sio2OSt		;UL1 use 2SIO port 2
+                
+                ; list - List output character BIOS entry point. Send the character
+                ;    passed in C out the list port
+                
+ A814 0603      list	mvi	b,SHFTLST	;B=list IOBYTE alignment shift count
+ A816 CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A819 ECA8      	dw	sioOut		;TTY use SIO at I/O address 0
+ A81B B0A8      	dw	sio1Out		;CRT use 2SIO port 1
+ A81D 15A9      	dw	lpcOut		;LPT use LPC board
+ A81F CEA8      	dw	sio2Out		;UL1 use 2SIO port 2
+                
+                ;---------------------------------------------------------------------------
+                ;  BAT device I/O - The BAT device is assigned as a physical device
+                ;     for CON. However, BAT is actually a logical device that uses
+                ;     whatever RDR is assigned to for input and whatever LST is assigned
+                ;     to for output. The only jump table that does not already exist
+                ;     is the input test routine for the reader devices
+                ;---------------------------------------------------------------------------
+                
+                ; batchSt - BAT device input status
+                
+ A821 0607      batchSt	mvi	b,SHFTRDR	;BAT in uses RDR device
+ A823 CD2EA8    	call	doIo		;call the proper I/O routine below
+                
+ A826 53A8      	dw	siost		;TTY test SIO at I/O address 0	
+ A828 43A8      	dw	sio1St		;RDR test 2SIO port 1
+ A82A 5DA8      	dw	acrSt		;UR1 test cassette port (SIO 6/7)
+ A82C 4BA8      	dw	sio2St		;UR2 test 2SIO port 2
+                
+                ;---------------------------------------------------------------------------
+                ; doIo - Perform physical I/O device based on the IOBYTE. The value passed
+                ;    in B contains the left-shift count to align the calling device's IOBYTE
+                ;    field into bits 2 and 1 (not 1 and 0). Preserves H,L
+                ;--------------------------------------------------------------------------- 
+ A82E 3A0300    doIo	lda	IOBYTE		;A=CP/M IO BYTE
+                
+ A831 07        ioAlign	rlc			;rotate into bits 2 and 1
+ A832 05        	dcr	b
+ A833 C231A8    	jnz	ioAlign
+                
+ A836 E606      	ani	6		;get the 2 bit field alone
+                
+                ; 2 bit field aligned in bits 2 and 1. Index into jump table of caller.
+                
+ A838 E3        	xthl			;hl=table address from stack, save hl
+                
+ A839 5F        	mov	e,a		;form DE=table offset
+ A83A 1600      	mvi	d,0
+ A83C 19        	dad	d		;HL->address in table based on IOBYTE
+                
+ A83D 5E        	mov	e,m		;E=lsb of where to jump
+ A83E 23        	inx	h
+ A83F 56        	mov	d,m		;D=msb of where to jump
+ A840 EB        	xchg			;HL->where to jump
+                
+ A841 E3        	xthl			;jump address on stack, restore HL
+ A842 C9        	ret			;jump to address specified in table
+                
+                ;---------------------------------------------------------------------------
+                ; Input status routines
+                ;---------------------------------------------------------------------------
+                
+                ; sio1St - Console status routine for 2SIO port 1. Return FFh 
+                ;    if character ready, return zero otherwise. 
+                
+ A843 DB10      sio1St	in	SIO1CTL		;read 2SIO #1 status/control register
+ A845 E601      	ani	SIORDRF		;data present?
+ A847 C8        	rz			;no, return zero
+                
+ A848 3EFF      	mvi	a,0FFh		;else, return FF
+ A84A C9        	ret
+                
+                ; sio2St - Console status routine for 2SIO port 2. Return 0ff 
+                ;    if character ready, return zero otherwise. 
+                
+ A84B DB12      sio2St	in	SIO2CTL		;read 2SIO #2 status/control register
+ A84D E601      	ani	SIORDRF		;data present?
+ A84F C8        	rz			;no, return zero
+                
+ A850 3EFF      	mvi	a,0FFh		;else, return FF
+ A852 C9        	ret
+                
+                ; sioSt - Console status routine for SIO at I/O address 0. Return FFh 
+                ;    if character ready, return zero otherwise. 
+                
+ A853 DB00      sioSt	in	SIOCTL		;read SIO status/control register
+ A855 EEFF      	xri	0FFh		;convert to positive logic
+ A857 E601      	ani	SIORCV		;data present?
+ A859 C8        	rz			;no, return zero
+                
+ A85A 3EFF      	mvi	a,0FFh		;else, return FF
+ A85C C9        	ret
+                
+                ; acrSt - Console status routine for ACR status (could get called through BAT)
+                
+ A85D DB06      acrSt	in	ACRCTL		;read ACR (SIO) control register
+ A85F EEFF      	xri	0FFh		;convert to positive logic
+ A861 E601      	ani	SIORCV		;data present?
+ A863 C8        	rz			;no, return zero
+                
+ A864 3EFF      	mvi	a,0FFh		;else, return FF
+ A866 C9        	ret
+                
+                ;---------------------------------------------------------------------------
+                ; Character input routines
+                ;---------------------------------------------------------------------------
+                
+                ; sio1In - input character from 1st port on a 2SIO board and return in A.
+                ;    C contains AND mask.
+                
+ A867 CD43A8    sio1In	call	sio1St		;wait for character
+ A86A CA67A8    	jz	sio1In		;no, loop until data available
+                
+ A86D DB11      	in	SIO1DAT		;read the character
+ A86F A1        	ana	c		;possibly clear msbit
+ A870 C9        	ret
+                
+                ; sio2In - input character from 2nd port on a 2SIO board and return in A
+                ;    C contains AND mask.
+                
+ A871 CD4BA8    sio2In	call	sio2St		;wait for character
+ A874 CA71A8    	jz	sio2In		;no, loop until data available
+                	
+ A877 DB13      	in	SIO2DAT		;read the character
+ A879 A1        	ana	c		;possibly clear msbit
+ A87A C9        	ret
+                
+                ; sioIn - input character from SIO board at address 0/1
+                ;    C contains AND mask.
+                
+ A87B CD53A8    sioIn	call	sioSt		;wait for character
+ A87E CA7BA8    	jz	sioIn		;no, loop until data available
+                	
+ A881 DB01      	in	SIODAT		;read the character
+ A883 A1        	ana	c		;possibly clear msbit
+ A884 C9        	ret
+                
+                ; acrIn - input character from ACR SIO board at address 6/7
+                
+ A885 CD5DA8    acrIn	call	acrSt		;wait for character
+ A888 CA85A8    	jz	acrIn		;no, loop until data available
+                	
+ A88B DB07      	in	ACRDAT		;read the character
+ A88D C9        	ret
+                
+                ;----------------------------------------------------------------------------
+                ; Output status routines
+                ;----------------------------------------------------------------------------
+                
+                ; sio1OSt - Return FFh if 2SIO Port #1 is ready, 0 if not ready
+                
+ A88E DB10      sio1OSt	in	SIO1CTL		;read 2SIO #1 status/control register
+ A890 E602      	ani	SIOTDRE		;0=busy
+ A892 C8        	rz			;not ready, return 0
+                
+ A893 3EFF      	mvi	a,0FFh		;else, return FF
+ A895 C9        	ret
+                
+                ; sio2OSt - Return FFh if 2SIO Port #1 is ready, 0 if not ready
+                
+ A896 DB12      sio2OSt	in	SIO2CTL		;read 2SIO #2 status/control register
+ A898 E602      	ani	SIOTDRE		;0=busy
+ A89A C8        	rz			;not ready, return 0
+                
+ A89B 3EFF      	mvi	a,0FFh		;else, return FF
+ A89D C9        	ret
+                
+                ; lpcOst - Return FFh if 88-LPC is ready, 0 if not ready
+                
+ A89E DB02      lpcOSt	in	LPCCTL		;88-LPC board at port 2,3
+ A8A0 E602      	ani	LPCBSY		;0=busy
+ A8A2 C8        	rz			;not ready, return 0
+                
+ A8A3 3EFF      	mvi	a,0FFh		;else, return FF
+ A8A5 C9        	ret
+                
+                ; sioOSt - Return FFh if SIO at 0/1 is ready, 0 if not ready
+                 
+ A8A6 DB00      sioOSt	in	SIOCTL		;read SIO status/control register
+ A8A8 EEFF      	xri	0FFh		;convert to positive logic
+ A8AA E680      	ani	SIOXMT		;0=busy
+ A8AC C8        	rz			;not ready, return 0
+                
+ A8AD 3EFF      	mvi	a,0FFh		;else, return FF
+ A8AF C9        	ret
+                	
+                ;---------------------------------------------------------------------------
+                ; Character output routines
+                ;---------------------------------------------------------------------------
+                
+                ; sio1Out - Transmit byte through 2SIO port 1. Byte to send in C. Detect
+                ;   110 baud teletype during cold start and set sndNull flag true.
+                
+ A8B0 110000    sio1Out	lxi	d,0		;init inter-character timer
+                
+ A8B3 DB10      sio1Wt	in	SIO1CTL		;(10) read 2SIO #1 status/control register
+ A8B5 E602      	ani	SIOTDRE		;(7) transmit data register empty?
+ A8B7 C2BEA8    	jnz	sio1Rdy		;(10) yes, ready for next character
+                
+ A8BA 13        	inx	d		;(5) count 21us tics
+ A8BB C3B3A8    	jmp	sio1Wt		;(10) keep waiting for ready
+                
+                ; If still in cold start, then see if the inter-character timer indicates
+                ;    we're connected to a 110 baud Teletype. If so, set the sndNull
+                ;    flag to true
+                
+ A8BE 3A0FAA    sio1Rdy	lda	coldSt		;A=FF during cold start, 0 otherwise
+ A8C1 A2        	ana	d		;A=D during cold start, 0 otherwise
+ A8C2 FE0B      	cpi	11		;if D (MSB of counter) < 11, not 110 baud
+ A8C4 DACAA8    	jc	sio1Xmt		;not 110 baud
+                
+ A8C7 3235A4    	sta	sndNull		;otherwise, set send null flag true
+                
+                ; sio1Xmt - send the character in C. 
+                
+ A8CA 79        sio1Xmt	mov	a,c		;get character to xmit
+ A8CB D311      	out	SIO1DAT		;send it
+ A8CD C9        	ret
+                
+                ;---------------------------------------------------------------------------
+                ; sio2Out - Transmit byte through 2SIO port 2. Byte to send in C. Detect
+                ;   110 baud teletype during cold start and set sndNull flag true.
+                
+ A8CE 110000    sio2Out	lxi	d,0		;init inter-character timer
+                
+ A8D1 DB12      sio2Wt	in	SIO2CTL		;read 2SIO #2 status/control register
+ A8D3 E602      	ani	SIOTDRE		;transmit data register empty?
+ A8D5 C2DCA8    	jnz	sio2Rdy		;yes, ready for next character
+                
+ A8D8 13        	inx	d		;count 21us tics
+ A8D9 C3D1A8    	jmp	sio2Wt		;keep waiting for ready
+                
+                ; if still in cold start, then see if the inter-character timer indicates
+                ;    we're connected to a 110 baud Teletype. If so, set the sndNull
+                ;    flag to true
+                
+ A8DC 3A0FAA    sio2Rdy	lda	coldSt		;A=FF during cold start, 0 otherwise
+ A8DF A2        	ana	d		;A=D during cold start, 0 otherwise
+ A8E0 FE0B      	cpi	11		;if D (MSB of counter) < 11, not 110 baud
+ A8E2 DAE8A8    	jc	sio2Xmt		;not 110 baud
+                
+ A8E5 3235A4    	sta	sndNull		;otherwise, set send null flag true
+                
+                ; sio2Xmt - send the character in C. 
+                
+ A8E8 79        sio2Xmt	mov	a,c		;get character to xmit
+ A8E9 D313      	out	SIO2DAT		;send it
+ A8EB C9        	ret
+                
+                ;---------------------------------------------------------------------------
+                ; sioOut - Transmit byte through SIO at address 0/1. Byte to send in C. 
+                ;   Detect 110 baud teletype during cold start.
+                
+ A8EC 110000    sioOut	lxi	d,0		;init inter-character timer
+                
+ A8EF DB00      sioWt	in	SIOCTL		;read SIO control register
+ A8F1 E680      	ani	SIOXMT		;transmit data register empty?
+ A8F3 CAFAA8    	jz	sioRdy		;yes, ready for next character
+                
+ A8F6 13        	inx	d		;count 21us tics
+ A8F7 C3EFA8    	jmp	sioWt		;keep waiting for ready
+                
+                ; if still in cold start, then see if the inter-character timer indicates
+                ;    we're connected to a 110 baud Teletype. If so, set the sndNull
+                ;    flag to true
+                
+ A8FA 3A0FAA    sioRdy	lda	coldSt		;A=FF during cold start, 0 otherwise
+ A8FD A2        	ana	d		;A=D during cold start, 0 otherwise
+ A8FE FE0B      	cpi	11		;if D (MSB of counter) < 11, not 110 baud
+ A900 DA06A9    	jc	sioSnd		;not 110 baud
+                
+ A903 3235A4    	sta	sndNull		;otherwise, set send null flag true
+                
+                ; sioSnd - send the character in C. 
+                
+ A906 79        sioSnd	mov	a,c		;get character to xmit
+ A907 D301      	out	SIODAT		;send it
+ A909 C9        	ret
+                
+                ;---------------------------------------------------------------------------
+                ; acrOut - Transmit byte through ACR SIO at address 6/7. Byte to send in C.
+                
+ A90A DB06      acrOut	in	ACRCTL		;read ACR (SIO) control register
+ A90C E680      	ani	SIOXMT		;transmit data register empty?
+ A90E C20AA9    	jnz	acrOut		;not yet, keep waiting
+                
+ A911 79        	mov	a,c		;get character to xmit
+ A912 D307      	out	ACRDAT		;send it
+ A914 C9        	ret
+                
+                ;---------------------------------------------------------------------------
+                ; lpcOut - Transmit byte through 88-LPC board.
+                
+ A915 CD9EA8    lpcOut	call	lpcOSt		;wait for printer		
+ A918 CA15A9    	jz	lpcOut
+                
+ A91B 79        	mov	a,c
+ A91C E67F      	ani	07Fh		;force bit 7 to zero
+ A91E D303      	out	LPCDAT		;output the character
+ A920 C9        	ret
+                
+                ;-----------------------------------------------------------------------------
+                ; serInit - Initialize serial I/O ports and IOBYTE
+                ;-----------------------------------------------------------------------------
+ A921 3E03      serInit	mvi	a,03h		;reset 2SIO ports
+ A923 D310      	out	SIO1CTL
+ A925 D312      	out	SIO2CTL
+                
+ A927 3E11      	mvi	a,11h		;select 8N2
+ A929 D310      	out	SIO1CTL
+ A92B D312      	out	SIO2CTL
+                
+ A92D 3A34A4    	lda	dIoByte		;initialize IOBYTE with default
+ A930 320300    	sta	IOBYTE
+                
+ A933 C9        	ret
+                
+                ;---------------------------------------------------------------------------
+                ; dSecAdr - Convert hard sector in A to address within trkBuf for
+                ;    the specified sector
+                ;
+                ; On Entry
+                ;    A = Hard sector number
+                ;
+                ; On Exit
+                ;    HL->sector buffer in trkBuf
+                ;    Clobbers A,B,C,H,L
+                ;---------------------------------------------------------------------------
+ A934 2141A9    dSecAdr	lxi	h,secAddr  	;(10) HL->sector address table
+ A937 0600      	mvi	b,0		;(7) form BC=sector*2
+ A939 07        	rlc			;(4) A=sector*2 (2 bytes per table entry)
+ A93A 4F        	mov	c,a		;(5) BC=sector*2
+ A93B 09        	dad	b		;(10) HL->address table entry for passed sector
+                	
+ A93C 7E        	mov	a,m		;(7) A=lsb of sector buffer address
+ A93D 23        	inx	h		;(5)
+ A93E 66        	mov	h,m		;(7) H=msb of sector buffer address
+ A93F 6F        	mov	l,a		;(5) HL->sector buffer
+ A940 C9        	ret			;(11)
+                
+                ;******************************************************************************
+                ;
+                ;   BIOS Data Area
+                ;
+                ;******************************************************************************
+                
+                ;---------------------------------------------------------------------------
+                ; secAddr - Sector address table. Returns sector buffer address within
+                ;    the track buffer when indexed by hard sector number. Each sector
+                ;    requires TSECLEN bytes.
+                ;---------------------------------------------------------------------------
+ A941 F6AC7FAD08secAddr	dw	trkBuf+00*TSECLEN,trkBuf+01*TSECLEN,trkBuf+02*TSECLEN
+ A947 91AE1AAFA3	dw	trkBuf+03*TSECLEN,trkBuf+04*TSECLEN,trkBuf+05*TSECLEN
+ A94D 2CB0B5B03E	dw	trkBuf+06*TSECLEN,trkBuf+07*TSECLEN,trkBuf+08*TSECLEN
+ A953 C7B150B2D9	dw	trkBuf+09*TSECLEN,trkBuf+10*TSECLEN,trkBuf+11*TSECLEN
+ A959 62B3EBB374	dw	trkBuf+12*TSECLEN,trkBuf+13*TSECLEN,trkBuf+14*TSECLEN
+ A95F FDB4      	dw	trkBuf+15*TSECLEN
+                
+ A961 86B50FB698 	dw	trkBuf+16*TSECLEN,trkBuf+17*TSECLEN,trkBuf+18*TSECLEN
+ A967 21B7AAB733	dw	trkBuf+19*TSECLEN,trkBuf+20*TSECLEN,trkBuf+21*TSECLEN
+ A96D BCB845B9CE	dw	trkBuf+22*TSECLEN,trkBuf+23*TSECLEN,trkBuf+24*TSECLEN
+ A973 57BAE0BA69	dw	trkBuf+25*TSECLEN,trkBuf+26*TSECLEN,trkBuf+27*TSECLEN
+ A979 F2BB7BBC04	dw	trkBuf+28*TSECLEN,trkBuf+29*TSECLEN,trkBuf+30*TSECLEN
+ A97F 8DBD      	dw	trkBuf+31*TSECLEN
+                	
+                ;-----------------------------------------------------------------------------
+                ; dpHead - disk parameter header for each drive. Drives A and B are 8Mb,
+                ;      drives C and D are standard Altair floppy drives.
+                ;-----------------------------------------------------------------------------
+ A981 =         dpHead	equ	$
+ A981 DFA9000000	dw	tranTbl,0,0,0,dirBuf,dpb8Mb,csv0,alv0
+ A991 DFA9000000	dw	tranTbl,0,0,0,dirBuf,dpb8Mb,csv1,alv1
+ A9A1 DFA9000000	dw	tranTbl,0,0,0,dirBuf,dpb,csv2,alv2
+ A9B1 DFA9000000	dw	tranTbl,0,0,0,dirBuf,dpb,csv3,alv3
+                
+                ;-----------------------------------------------------------------------------
+                ; dpb8Mb - 8Mb hard disk parameter block. This table gives a block size of
+                ;   4096 bytes and 512 directory entries. 
+                ;-----------------------------------------------------------------------------
+ A9C1 2000      dpb8Mb	dw	NUMSEC		;sectors per track
+ A9C3 05        	db	5		;allocation block shift factor (BSH)
+ A9C4 1F        	db	31		;data location block mask (BLM)
+ A9C5 01        	db	1		;extent mask (EXM)
+ A9C6 FD07      	dw	2045		;maximum block number (DSM)
+ A9C8 FF01      	dw	511		;maximum directory entry number (DRM)
+ A9CA F000      	db	0F0h,000h	;AL0, AL1 
+ A9CC 0000      	dw	0		;non-removable media (CKS)
+ A9CE 0200      	dw	RESTRK		;reserved tracks for CPM and bootloader
+                
+                ;-----------------------------------------------------------------------------
+                ; dpb - disk parameter block. This table gives a block size of 1024 bytes
+                ;   and 64 directory entries. 
+                ;-----------------------------------------------------------------------------
+ A9D0 2000      dpb	dw	NUMSEC		;sectors per track
+ A9D2 04        	db	BSH		;allocation block shift factor (BSH)
+ A9D3 0F        	db	BLM		;data location block mask (BLM)
+ A9D4 00        	db	EXM		;extent mask (EXM)
+ A9D5 9500      	dw	DSM		;maximum block number (DSM 242)	
+ A9D7 3F00      	dw	DRM		;maximum directory entry number (DRM 63)
+ A9D9 C000      	db	AL0,AL1		;AL0, AL1 
+ A9DB 1000      	dw	CKS		;CKS=(DRM+1)/4
+ A9DD 0200      	dw	RESTRK		;reserved tracks for CPM and bootloader
+                
+ A9DF 0109111903tranTbl	db	01,09,17,25,03,11,19,27,05,13,21,29,07,15,23,31
+ A9EF 020A121A04	db	02,10,18,26,04,12,20,28,06,14,22,30,08,16,24,32
+                
+                ;----------------------------------------------------------------------------
+                ; Initialized data
+                ;----------------------------------------------------------------------------
+ A9FF 52454144  readCmd	db	'READ'		;read command to server
+ AA03 00        rcTrack	db	0		;Param 1 LSB
+ AA04 00        rcDrive	db	0		;Param 1 MSB
+ AA05 2011      rcLen	dw	TRKLEN		;Param 2
+ 0008 =         CMDLEN	equ	$-readCmd
+                
+ AA07 57524954  wrtCmd	db	'WRIT'		;write command to server
+ AA0B 00        wcTrack	db	0		;Param 1 LSB
+ AA0C 00        wcDrive	db	0		;Param 1 MSB
+ AA0D 2011      wcLen	dw	TRKLEN		;Param 2
+                
+ AA0F FF        coldSt	db	0FFh		;FF during cold start, 0 otherwise
+                
+ AA10 00        curDrv	db	0		;drive number currently selected
+ AA11 0100      curTrk	dw	RESTRK-1	;track the selected drive is on
+ AA13 00FF00FF00trkTbl	db	0,UNDEF,0,UNDEF,0,UNDEF,0,UNDEF	;track each drive is on
+                
+ AA1B 00        bfDirty	db	0		;non-zero if buffer has been written to
+ AA1C FF        bfDrive	db	UNDEF		;drive currently in track buffer
+ AA1D 00FF      bfTrack	db	0,UNDEF		;currently buffered track (MUST follow bfDrive)
+                
+                ;----------------------------------------------------------------------------
+                ; Non-initialized data
+                ;----------------------------------------------------------------------------
+ AA1F           bfDrvSv ds	1		;saved drive number that is currently buffered
+ AA20           drvNum	ds	1		;drive number from CP/M call
+ AA21           trkNum	ds	2		;track number from CP/M call (MUST follow drvNum)
+ AA23           secNum	ds	1		;sector number from CP/M call
+ AA24           dmaAddr	ds	2		;dma address for disk operations from CP/M call
+ AA26           rtryCnt ds	1		;disk I/O retry counter
+                
+ AA27           cmdResp ds	4		;server command response buffer
+ AA2B           crCode  ds	2		;response code
+ AA2D           crData  ds	2		;response data
+                
+ AA2F           skRetry	ds	1		;restore and seek retry counter
+                
+                ;-----------------------------------------------------------------------------
+                ;  Disk scratchpad areas defined in the DPH table
+                ;-----------------------------------------------------------------------------
+ AA30           dirBuf	ds	128		;bdos directory scratchpad
+ AAB0           alv0	ds	(2045/8 + 1)	;allocation vector storage
+ ABB0           csv0	ds	0		;change disk scratchpad
+ ABB0           alv1	ds	(2045/8 + 1)
+ ACB0           csv1	ds	0		
+ ACB0           alv2	ds	(DSM/8 + 1)
+ ACC3           csv2	ds	CKS
+ ACD3           alv3	ds	(DSM/8 + 1)
+ ACE6           csv3	ds	CKS
+                
+                ;-----------------------------------------------------------------------------
+                ; Track buffer. One extra byte is allocated at the start of each sector
+                ;    to flag a bad sector (read failure). This byte is zero if the sector
+                ;    is good, non-zero if the sector is bad.
+                ;-----------------------------------------------------------------------------
+ ACF6           trkBuf	ds	NUMSEC*TSECLEN
+                
+ 1A16 =         ACTLEN	equ	$-BIOSBAS	;actual length of the BIOS
+                
+ BE16           	end
