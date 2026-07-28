@@ -7,28 +7,28 @@ listing, aiming for **byte-for-byte identical** output to the real `ASM.COM`.
 ## Build
 
 ```sh
-cmake -B build && cmake --build build     # -> build/drasm
+cmake -B build && cmake --build build     # -> build/asm
 # or:
-make                                        # -> build-make/drasm
+make                                        # -> build-make/asm
 ```
 
 ## Usage
 
 ```sh
-drasm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
-                   [--no-hex] [--no-list] [--syntax-only]
-drasm NAME[.pbz]     # CP/M param form; drive letters ignored, Z suppresses,
-                     # p3=X sends the listing to the console
+asm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
+                 [--no-hex] [--no-list] [--syntax-only]
+asm NAME[.pbz]     # CP/M param form; drive letters ignored, Z suppresses,
+                   # p3=X sends the listing to the console
 ```
 
-By default `drasm foo.asm` writes `foo.HEX` and `foo.PRN` beside the source.
+By default `asm foo.asm` writes `foo.HEX` and `foo.PRN` beside the source.
 
 ## Testing
 
 - **Unit** (C): `ctest --test-dir build`
 - **Golden** (byte-exact vs real 2.0 `ASM.COM`):
   ```sh
-  python3 tests/golden/run_golden.py ./build/drasm
+  python3 tests/golden/run_golden.py ./build/asm
   ```
   Fixtures in `tests/golden/expected/` are generated from the genuine assembler
   running under [altairsim](https://github.com/deltecent/altairsim):
@@ -39,6 +39,10 @@ By default `drasm foo.asm` writes `foo.HEX` and `foo.PRN` beside the source.
 
 ## Documents
 
+- `docs/asm-manual.pdf` — the **ASM User's Guide** (also `docs/asm-manual.md`).
+  A faithful ASM 2.0 user manual; the one documented difference from CP/M ASM 2.0
+  is invocation on a modern host. Rebuild with `sh tools/build-docs.sh` (needs
+  pandoc + a Chromium browser; `pip3 install reportlab pypdf` adds page numbers).
 - `ASSEMBLER-SPEC.md` — the full behavioral specification (derived from the DRI
   ASM 1.4 source and the CP/M Reference Manual Ch. 4, corrected against 2.0
   golden output). **The build target.**

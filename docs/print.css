@@ -1,0 +1,189 @@
+/* Print stylesheet for the ASM User's Guide.
+ *
+ * The browser is the PDF engine (tools/build-docs.sh: pandoc -> HTML -> Chrome
+ * --print-to-pdf), so this is a PRINT stylesheet. The whole document is set in a
+ * single monospaced face, echoing the typewriter look of the original guide.
+ *
+ * The font is embedded (pandoc --embed-resources inlines the url() below as a
+ * data: URI, resolved relative to THIS file) so the PDF renders the same on any
+ * machine. DejaVu Sans Mono ships with the repo under docs/fonts/.
+ */
+
+@font-face {
+  font-family: "Typewriter";
+  font-weight: 400; font-style: normal;
+  src: url("fonts/DejaVuSansMono.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Typewriter";
+  font-weight: 700; font-style: normal;
+  src: url("fonts/DejaVuSansMono-Bold.ttf") format("truetype");
+}
+
+@page {
+  size: letter;
+  margin: 25mm 22mm 22mm 22mm;
+}
+
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+body {
+  font-family: "Typewriter", monospace;
+  font-size: 10pt;
+  line-height: 1.4;
+  color: #000;
+  margin: 0;
+}
+
+/* pandoc wraps the document title block in <header id="title-block-header">.
+ * We supply our own cover, so hide pandoc's. */
+#title-block-header { display: none; }
+
+/* ---- Cover ------------------------------------------------------------- */
+.cover {
+  break-after: page;
+  height: 232mm;              /* ~ page height minus margins */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.cover-pub {
+  align-self: flex-start;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-size: 15pt;
+  margin-bottom: 4mm;
+}
+.cover-title {
+  margin-top: 80mm;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  font-size: 13pt;
+  line-height: 2.2;
+}
+.cover-copy {
+  margin-top: 60mm;
+  letter-spacing: 0.14em;
+  font-size: 11pt;
+  line-height: 2.1;
+}
+
+/* ---- Copyright / notice page ------------------------------------------ */
+.notice {
+  break-after: page;
+  padding-top: 74mm;
+  text-align: justify;
+  font-size: 10pt;
+}
+.notice p { margin: 0 0 4mm 0; }
+.notice-head {
+  text-align: center;
+  font-weight: 700;
+  text-decoration: underline;
+  margin: 9mm 0 4mm 0;
+}
+
+/* ---- Table of contents ------------------------------------------------- */
+.toc {
+  break-after: page;
+  padding-top: 30mm;
+}
+.toc-title {
+  text-align: center;
+  margin-bottom: 12mm;
+}
+.toc-cols {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  margin-bottom: 5mm;
+}
+.toc-line {
+  display: flex;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+  margin: 1.2mm 0;
+}
+.toc-line > span:first-child { flex: 0 1 auto; overflow: hidden; }
+.toc-line .pg { flex: 0 0 auto; padding-left: 2mm; }
+/* dot leader between the title and the page number */
+.toc-line::after {
+  content: "";
+  flex: 1 1 auto;
+  order: 1;                    /* sits before .pg (which we push to order 2) */
+  margin: 0 1mm;
+  border-bottom: 1.2pt dotted #000;
+  transform: translateY(-2pt);
+}
+.toc-line .pg { order: 2; }
+.toc-line.l1 { margin-left: 8mm; }
+
+/* ---- Body -------------------------------------------------------------- */
+.body { font-size: 10pt; }
+
+h1 {
+  break-before: page;
+  font-size: 11pt;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin: 0 0 6mm 0;
+}
+h2 {
+  font-size: 10.5pt;
+  font-weight: 700;
+  margin: 7mm 0 3mm 0;
+}
+p { margin: 0 0 3.2mm 0; text-align: left; }
+
+/* Code / listings: sized so the widest real listing line (the sample
+ * session, with 8-column tabs) fits the text column without wrapping.
+ * The font-family must be set on `code` too -- the browser's user-agent
+ * stylesheet sets `code { font-family: monospace }` on the inner <code> of a
+ * <pre><code> block, which would otherwise override the inherited face. */
+pre, code, kbd, samp {
+  font-family: "Typewriter", monospace;
+}
+pre {
+  font-size: 8.4pt;
+  line-height: 1.28;
+  tab-size: 8;
+  -moz-tab-size: 8;
+  white-space: pre;
+  margin: 3mm 0 4mm 0;
+  break-inside: avoid;
+}
+pre code { font-size: inherit; }
+:not(pre) > code { font-size: 9.4pt; }
+
+/* Blockquote used for the "one difference" callouts */
+blockquote {
+  margin: 4mm 0;
+  padding: 2mm 0 2mm 5mm;
+  border-left: 2.5pt solid #000;
+  break-inside: avoid;
+}
+blockquote p { margin: 0 0 2mm 0; }
+
+/* Tables: plain, monospaced, do not slice across pages. */
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 3mm 0 5mm 0;
+  font-size: 9pt;
+  break-inside: avoid;
+}
+th, td {
+  border: 0.6pt solid #000;
+  padding: 1mm 2mm;
+  text-align: left;
+  vertical-align: top;
+}
+thead th { border-bottom: 1pt solid #000; }
+
+/* Larger tables (opcode lists) may span a page break; let rows break but keep
+ * headers legible. */
+table.long { break-inside: auto; }
+
+h1 + p, h2 + p { margin-top: 0; }

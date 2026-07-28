@@ -1,9 +1,9 @@
-/* drasm — command-line parsing.
+/* asm — command-line parsing.
  *
  * Two accepted forms:
- *   Modern:  drasm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
- *                              [--no-hex] [--no-list] [--syntax-only]
- *   CP/M:    drasm NAME[.pbz]
+ *   Modern:  asm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
+ *                            [--no-hex] [--no-list] [--syntax-only]
+ *   CP/M:    asm NAME[.pbz]
  *            where p1p2p3 are the classic three-letter parameter group.
  *            Drive letters are IGNORED; only 'Z' (suppress that output) and,
  *            for p3, 'X' (listing to console) are honored.  Source is NAME.ASM.
@@ -11,7 +11,7 @@
  * The CP/M form is only taken when no modern flag is present and the argument
  * carries a three-letter extension.  Note that a plain ".ASM" argument parses
  * identically under both rules (params A,S,M are drives -> ignored), so
- * `drasm foo.asm` does the expected thing either way.
+ * `asm foo.asm` does the expected thing either way.
  */
 #include "drasm/drasm.h"
 
@@ -62,7 +62,7 @@ static void usage(const char *prog) {
 }
 
 int drasm_parse_args(int argc, char **argv, drasm_config_t *cfg) {
-    const char *prog = (argc > 0) ? argv[0] : "drasm";
+    const char *prog = (argc > 0) ? argv[0] : "asm";
     const char *positional = NULL;
     const char *opt_o = NULL, *opt_l = NULL;
     int no_hex = 0, no_list = 0, syntax_only = 0, list_console = 0;
