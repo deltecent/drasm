@@ -3,7 +3,8 @@
 
 #include <string.h>
 
-#define CH_CR 0x0D
+#define CH_CR  0x0D
+#define CH_LF  0x0A
 
 /* ---- operators -------------------------------------------------------------
  * ids double as VSTACK-applier selectors; priorities are the actual comparison
@@ -188,6 +189,26 @@ static char eval_impl(drasm_scanner_t *s, drasm_symtab_t *syms, uint16_t pc,
         /* forward scanner-level V/O errors */
         if (t.err)
             set_err(&e, t.err);
+
+        /* An LF reached here means a PRIOR operand on this statement already
+         * consumed the line's CR (a missing comma / missing operand), so this
+         * read has overrun into the next physical line. 2.0 flags 'E', abandons
+         * the value (stays 0), and skips the remainder of that next line up to
+         * its end-of-statement — which is why the overrun swallows the whole
+         * following source line and the emitted code lags onto its listing. */
+        if (t.kind == DTOK_SPECL && t.ch == CH_LF) {
+            set_err(&e, 'E');
+            for (;;) {
+                drasm_token_t d;
+                drasm_scan(s, &d);
+                if (d.kind == DTOK_EOF) { out->terminator = 0; break; }
+                if (d.kind == DTOK_SPECL && (d.ch == CH_CR || d.ch == '!')) {
+                    out->terminator = d.ch;
+                    break;
+                }
+            }
+            break;
+        }
 
         if (is_terminator(&t)) {
             out->terminator = (t.kind == DTOK_EOF) ? 0 : t.ch;

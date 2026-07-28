@@ -36,30 +36,37 @@ stays green.
   (assembler.c): a phase-errored EQU line lists `010CH` instead of the computed
   value.
 
-## Open (deferred by decision): ERRFLAGS read-ahead echo/flush lag
+## Resolved during milestone 8 follow-up (now byte-exact, in the passing suite)
 
-`ERRFLAGS.asm`, `.hex`, `.prn`. The remaining divergences here are ALL
-manifestations of one root cause:
+- **Read-ahead echo/flush lag (architectural)** — `tests/golden/cases/ERRFLAGS.asm`.
+  The listing echo now flushes per physical line (on LF) INDEPENDENTLY of code
+  emission, so an operand scan that overruns its own line lags the code onto the
+  next listing line, exactly as 2.0's QBUFF model does. Two mechanisms, both
+  verified against real `ASM.COM` (see the reverse-engineering probes described
+  below):
+  1. **LF-driven flush at scanner level.** `drasm_scanner_t` grew an `on_lf`
+     hook (scanner.h/.c) fired whenever the scanner consumes an LF — from the
+     main loop OR from the expression evaluator reading past its own line.
+     `assembler.c` registers `on_lf_cb` (= `list_line`) on the listing pass, so
+     LFs consumed mid-operand flush the pending line while the not-yet-emitted
+     code lands on the following line. `a_scan` no longer flushes.
+  2. **Evaluator stray-LF overrun.** When a prior operand already consumed the
+     line's CR (missing comma / missing operand, e.g. `MOV A`, `MVI A`), the next
+     operand read's first token is the LF. `expr.c` now flags `E`, abandons the
+     value (stays 0), and skips to the next end-of-statement — swallowing the
+     whole following source line (so `LXI A,0` after `MOV A` is never assembled;
+     its listing line just carries the lagged `MOV` byte `78` and the `E` flag).
+     This is why the `MOV A` source byte is `78` (src reg 0), not `79`.
+  Confirmed with probes: `MOV A` overruns identically whether the next line is
+  `LXI A,0`, `END`, `NOP`, `9+9` (→ still 0, not 18) or a bare symbol (→ `E`, not
+  `U`); `MVI A,` (comma present) does NOT overrun.
 
-**Read-ahead echo/flush lag (architectural).** When a statement's operand scan
-runs past its own source line (e.g. `MOV A` with a missing source operand, so the
-evaluator keeps scanning into the next line), 2.0 flushes the *source echo* at
-end-of-line but commits the *code bytes* only when the statement finally
-completes — so the code lands in the **next** listing line's address/code columns,
-and the read-ahead consumes tokens from the following line. Observed effects in
-ERRFLAGS, all traceable to this:
-  - `MOV A` line shows the `C` flag but blank addr/code; its byte `78` appears on
-    the following `LXI A,0` line (which itself is a clean `R`, cf. REGERR — the
-    `E` seen there is the displaced remnant, not a register-semantic difference).
-  - `MOV A` source byte is `78` (source reg read as 0 from the overrun) vs drasm's
-    `79`.
-
-drasm's milestone-6 listing reconstructs the echo from source offsets and flushes
-echo+code together at LF, so it merges the two source lines and shows code on the
-wrong line. Reproducing 2.0 needs DRI's char-level QBUFF model: echo streamed
-per-char, flushed on CR/LF independently of code generation. This touches the
-passing SMOKE/DATA/BIOS path, so it is **deferred** by user decision (milestone
-8) as its own focused effort rather than risk the green corpus.
+- **`DB` value-overflow byte** — same `ERRFLAGS.asm` (`DB 100H` → `0C`). A `DB`
+  expression item whose value does not fit 8 bits is flagged `D` and emits a
+  FIXED artifact byte **`0CH`** — NOT the low byte of the operand. Verified
+  constant across `100H..0FFFFH` (incl. `0F0FH`→`0C`, `0FFFFH`→`0C`) on real
+  ASM.COM. It is the low byte of the same `010CH` internal constant the EQU-redef
+  path prints. Implemented in `do_db` (assembler.c).
 
 ## Not yet exercised
 `O` (operator/value-stack overflow) is still hard to trigger deterministically in

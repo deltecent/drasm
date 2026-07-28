@@ -96,6 +96,16 @@ static void list_line(asmst *A, size_t lf_pos, size_t next)
     A->line_err = 0;
 }
 
+/* Scanner LF hook: flush the current listing line the instant an LF is
+ * consumed — by the main loop OR by an evaluator reading past its own line.
+ * This is the char-level QBUFF flush that decouples the source echo (per
+ * physical line) from code emission (per statement). */
+static void on_lf_cb(void *ctx, size_t lf_pos)
+{
+    asmst *A = (asmst *)ctx;
+    list_line(A, lf_pos, lf_pos + 1);
+}
+
 /* ---- byte emission / location counter ------------------------------------- */
 
 static void emit_byte(asmst *A, uint8_t b)
@@ -111,16 +121,12 @@ static void emit_byte(asmst *A, uint8_t b)
 
 static void set_aspc(asmst *A) { A->aspc = A->fpc; } /* SETAS: ASPC = FPC */
 
-/* Scan the next token, flushing the current listing line whenever an LF is
- * consumed (mirrors GNC's flush-on-LF). All raw scans in the pass go through
- * this so skipped/false-IF lines are listed too. */
+/* Scan the next token. The listing flush is driven by the scanner's LF hook
+ * (on_lf_cb), so LFs consumed here OR inside the expression evaluator flush the
+ * pending line uniformly — that is what makes read-ahead code lag by a line. */
 static drasm_tokkind_t a_scan(asmst *A, drasm_token_t *t)
 {
-    drasm_tokkind_t k = drasm_scan(&A->scan, t);
-    if (A->pass == 1 && A->lw &&
-        t->kind == DTOK_SPECL && t->ch == CH_LF)
-        list_line(A, A->scan.pos - 1, A->scan.pos); /* LF sits at pos-1 */
-    return k;
+    return drasm_scan(&A->scan, t);
 }
 
 /* FILAB: assign the pending label. Pass 0 defines it (dup -> 'L'); pass 1
@@ -350,9 +356,17 @@ static void do_db(asmst *A)
         } else {
             /* expression item (number, symbol, 1-char string, ...) */
             uint16_t v = oper_prefetched(A, &t);
-            if (v >> 8)
-                perr(A, 'D'); /* value does not fit 8 bits */
-            emit_byte(A, (uint8_t)v);
+            if (v >> 8) {
+                /* Value does not fit 8 bits: 2.0 flags 'D' and emits a FIXED
+                 * artifact byte 0CH (constant across the operand value — the
+                 * low byte of the same 010CH internal constant the EQU-redef
+                 * path prints), NOT the low byte of the operand. Verified on
+                 * real ASM.COM across 100H..0FFFFH. */
+                perr(A, 'D');
+                emit_byte(A, 0x0C);
+            } else {
+                emit_byte(A, (uint8_t)v);
+            }
             set_aspc(A);
         }
         if (A->term == ',')
@@ -621,6 +635,10 @@ int drasm_assemble(const void *src, size_t len,
     for (int pass = 0; pass < 2; pass++) {
         A.pass = pass;
         drasm_scanner_init(&A.scan, src, len);
+        if (pass == 1 && lw) { /* listing pass: enable the char-level LF flush */
+            A.scan.on_lf = on_lf_cb;
+            A.scan.lf_ctx = &A;
+        }
         A.aspc = A.fpc = A.epc = 0;
         A.line_start = 0;
         run_pass(&A);

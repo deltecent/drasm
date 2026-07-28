@@ -50,6 +50,14 @@ typedef struct {
     size_t len;               /* length of src in bytes */
     size_t pos;               /* current read offset */
     unsigned char lastc;      /* last *significant* char consumed (for col-1 '*') */
+
+    /* LF-consumption hook (DRI QBUFF print flush). Fired whenever the scanner
+     * consumes an LF, from ANY caller — the main loop OR the expression
+     * evaluator reading past its own line. This decouples the listing echo
+     * flush (per physical line, on LF) from code generation (per statement),
+     * which is what produces 2.0's read-ahead code lag. NULL = no hook. */
+    void  (*on_lf)(void *ctx, size_t lf_pos); /* lf_pos = offset of the LF */
+    void   *lf_ctx;
 } drasm_scanner_t;
 
 /* Initialize a scanner over `src` (len bytes). The buffer must outlive the

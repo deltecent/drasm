@@ -15,6 +15,8 @@ void drasm_scanner_init(drasm_scanner_t *s, const void *src, size_t len)
     s->len = len;
     s->pos = 0;
     s->lastc = CH_LF; /* line 1 counts as column-1 for a leading '*' */
+    s->on_lf = NULL;
+    s->lf_ctx = NULL;
 }
 
 /* Raw peek/advance over the source buffer. Past the end reads as EOF. */
@@ -206,5 +208,8 @@ drasm_tokkind_t drasm_scan(drasm_scanner_t *s, drasm_token_t *tok)
     tok->kind = DTOK_SPECL;
     tok->ch = (unsigned char)c;
     s->lastc = (unsigned char)c;
+    /* LF triggers the print-buffer flush, wherever it is consumed from. */
+    if (c == CH_LF && s->on_lf)
+        s->on_lf(s->lf_ctx, s->pos - 1);
     return tok->kind;
 }
