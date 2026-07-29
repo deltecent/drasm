@@ -17,6 +17,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CASES_DIR = os.path.join(HERE, "cases")
 EXPECTED_DIR = os.path.join(HERE, "expected")
 
+# Cases whose output differs between ASM 2.0 (default) and ASM 2.1 (--asm21).
+# Each is run twice: default vs expected/NAME.{hex,prn}, and with --asm21 vs
+# expected/NAME.asm21.{hex,prn}. The 2.1 fixtures come from a genuinely patched
+# ASM21.COM (see harness.py --regen21), never from drasm self-output.
+ASM21_CASES = {"IFEVEN", "SETFIRST"}
+
 
 def show_diff(label, want, got):
     print(f"    {label}: MISMATCH (expected {len(want)} bytes, got {len(got)})")
@@ -30,7 +36,12 @@ def show_diff(label, want, got):
             break
 
 
-def run_case(drasm, case, tmp):
+def run_mode(drasm, case, tmp, extra_args, suffix):
+    """Run one mode of a case and byte-diff against expected/NAME<suffix>.{hex,prn}.
+
+    `suffix` is "" for default (2.0) mode or ".asm21" for the --asm21 fixtures.
+    Returns (ok, checked) — checked is False when no fixture exists for the mode.
+    """
     base = os.path.splitext(case)[0]
     src = os.path.join(tmp, base + ".ASM")
     # Stage a CR/LF copy so drasm sees the same bytes the emulator did.
@@ -42,14 +53,16 @@ def run_case(drasm, case, tmp):
     with open(src, "wb") as fh:
         fh.write(crlf)
 
-    subprocess.run([drasm, src], cwd=tmp, check=False,
+    subprocess.run([drasm, *extra_args, src], cwd=tmp, check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     ok = True
+    checked = False
     for ext in (".HEX", ".PRN"):
-        exp_path = os.path.join(EXPECTED_DIR, base.upper() + ext.lower())
+        exp_path = os.path.join(EXPECTED_DIR, base.upper() + suffix + ext.lower())
         if not os.path.exists(exp_path):
-            continue  # this case does not have a fixture for this stream
+            continue  # this case does not have a fixture for this stream/mode
+        checked = True
         got_path = os.path.join(tmp, base + ext)
         with open(exp_path, "rb") as fh:
             want = fh.read()
@@ -58,8 +71,19 @@ def run_case(drasm, case, tmp):
             with open(got_path, "rb") as fh:
                 got = fh.read()
         if want != got:
-            show_diff(ext, want, got)
+            show_diff(suffix + ext, want, got)
             ok = False
+    return ok, checked
+
+
+def run_case(drasm, case, tmp):
+    base = os.path.splitext(case)[0]
+    ok, _ = run_mode(drasm, case, tmp, [], "")
+    if base.upper() in ASM21_CASES:
+        ok21, checked21 = run_mode(drasm, case, tmp, ["--asm21"], ".asm21")
+        if not checked21:
+            print(f"    WARNING: {base} has no .asm21 fixture — 2.1 mode unchecked")
+        ok = ok and ok21
     return ok
 
 

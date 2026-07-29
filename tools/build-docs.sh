@@ -1,8 +1,8 @@
 #!/bin/sh
 #
-# Build the ASM User's Guide PDF from docs/asm-manual.md.
+# Build a User's Guide PDF from docs/<name>.md.
 #
-#   docs/asm-manual.md  --(pandoc)-->  HTML  --(Chrome --print-to-pdf)-->  docs/asm-manual.pdf
+#   docs/<name>.md  --(pandoc)-->  HTML  --(Chrome --print-to-pdf)-->  docs/<name>.pdf
 #
 # This is NOT part of the software build. It needs pandoc and a Chromium-based
 # browser; there is no LaTeX. pandoc emits a self-contained HTML page (fonts and
@@ -10,23 +10,31 @@
 # the same print CSS a browser would on Cmd-P. Adapted from
 # ~/src/altairsim/tools/build-docs.sh.
 #
-#   usage: tools/build-docs.sh [outdir]
+#   usage: tools/build-docs.sh [name] [outdir]
+#          name defaults to asm-manual; also accepts load-manual.
 
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=${1:-$root/docs}
-src=$root/docs/asm-manual.md
+name=${1:-asm-manual}
+out=${2:-$root/docs}
+src=$root/docs/$name.md
 css=$root/docs/print.css
-name=asm-manual
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+# Page title (browser tab / PDF metadata) for the known guides.
+case "$name" in
+  asm-manual)  title="CP/M Assembler (ASM) User's Guide" ;;
+  load-manual) title="CP/M LOAD Utility User's Guide" ;;
+  *)           title="$name" ;;
+esac
 
 have() { command -v "$1" > /dev/null 2>&1; }
 
 if ! have pandoc; then
   echo "build-docs: pandoc is not installed -- it turns the Markdown into a page." >&2
-  echo "            The Markdown manual is complete and readable at docs/asm-manual.md." >&2
+  echo "            The Markdown manual is complete and readable at docs/$name.md." >&2
   echo "            To get the PDF:  brew install pandoc" >&2
   exit 1
 fi
@@ -56,7 +64,7 @@ fi
 pandoc "$src" \
   --standalone --embed-resources \
   --from=gfm+raw_html --to=html5 \
-  --metadata title="CP/M Assembler (ASM) User's Guide" \
+  --metadata title="$title" \
   --css "$css" \
   -o "$work/$name.html"
 

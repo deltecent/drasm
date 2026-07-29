@@ -67,4 +67,37 @@ void drasm_print_footer(FILE *out, uint16_t next_addr,
  * saturated to 0xFF. Exposed for testing. See DRASM_SYM_SPAN below. */
 uint8_t drasm_use_factor(const drasm_symtab_t *syms);
 
+/* --- LOAD utility messages (DRI LOAD, verbatim) --------------------------
+ *
+ * Terminal conditions for the HEX->COM loader. Text is transcribed from
+ * LOAD.PLM (the '$'-terminated PL/M literals, minus the '$'). The single source
+ * of truth for LOAD's console strings, mirroring the FATAL[] table above.
+ */
+typedef enum {
+    DRASM_LOAD_MSG_CANNOT_OPEN,   /* CANNOT OPEN SOURCE       (PERROR)   */
+    DRASM_LOAD_MSG_NO_DIR_SPACE,  /* NO MORE DIRECTORY SPACE  (PERROR)   */
+    DRASM_LOAD_MSG_CANNOT_CLOSE,  /* CANNOT CLOSE FILE        (PERROR)   */
+    DRASM_LOAD_MSG_INVERTED,      /* INVERTED LOAD ADDRESS    (PERROR)   */
+    DRASM_LOAD_MSG_DISK_WRITE,    /* DISK WRITE               (PERROR)   */
+    DRASM_LOAD_MSG_DISK_READ,     /* DISK READ                (PERROR)   */
+    DRASM_LOAD_MSG_INVALID_HEX,   /* INVALID HEX DIGIT        (DIAGNOSE) */
+    DRASM_LOAD_MSG_CHECKSUM       /* CHECK SUM ERROR          (DIAGNOSE) */
+} drasm_load_msg_t;
+
+/* The exact message string for a LOAD condition (no trailing newline; note
+ * "CHECK SUM ERROR " keeps its trailing space, as in LOAD.PLM). */
+const char *drasm_load_message(drasm_load_msg_t which);
+
+/* PERROR: print "ERROR: <message>, LOAD ADDRESS <hhhh>" to `out`, matching
+ * LOAD's PERROR (used for open/close/directory/inverted/disk failures). */
+void drasm_load_print_error(FILE *out, drasm_load_msg_t which,
+                            uint16_t load_addr);
+
+/* DIAGNOSE: print the parse-error dump LOAD emits for a bad hex digit or
+ * checksum — the message, LOAD/ERROR addresses, and a hex dump of the bytes
+ * read for the failing record (image[load_addr .. err_addr)). */
+void drasm_load_print_diagnose(FILE *out, drasm_load_msg_t which,
+                               uint16_t load_addr, uint16_t err_addr,
+                               const uint8_t *image);
+
 #endif /* DRASM_ERRORS_H */

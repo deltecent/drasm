@@ -21,6 +21,7 @@ add_library(drasm_core STATIC
   src/opcodes.c
   src/assembler.c
   src/hexout.c
+  src/loadcom.c
   src/prnout.c
   src/errors.c
 )
@@ -28,6 +29,9 @@ target_include_directories(drasm_core PUBLIC include)
 
 add_executable(asm src/main.c)
 target_link_libraries(asm PRIVATE drasm_core)
+
+add_executable(load src/load_main.c)
+target_link_libraries(load PRIVATE drasm_core)
 
 # --- unit tests -----------------------------------------------------------
 enable_testing()

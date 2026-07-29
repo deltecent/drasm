@@ -47,6 +47,7 @@ typedef struct {
 
     unsigned errors;   /* count of erroneous lines on pass 1 */
     int      overflow; /* symbol-table overflow (fatal) */
+    int      asm21;    /* --asm21: apply the ASM 2.1 IF/SET bug fixes */
 } asmst;
 
 /* Record an error flag: only the first per physical line sticks (PERR), and we
@@ -443,9 +444,17 @@ static void do_set(asmst *A)
      * sensible reading (undefined -> SET is fine) pending 2.0 golden checks. */
     if ((s->type & 0x7) != 0 && s->type != DSYM_SET)
         perr(A, 'L');
+    /* ASM 2.0 SET bug (Mike Douglas 2.1 patch 1DB2h C4->3A): the very first SET
+     * of a symbol leaves its value 0, because the "already a SET?" type compare
+     * fails while the type is still undefined and the value-expression path is
+     * bypassed. The table persists across passes, so on the output pass the type
+     * is already SET and the value is assigned correctly — matching Mike's "all
+     * subsequent encounters assign the proper value" and yielding phase errors.
+     * --asm21 restores full evaluation on the first SET. */
+    int first_set = (s->type != DSYM_SET);
     uint16_t v = oper(A);
     s->type = DSYM_SET;
-    s->value = v;
+    s->value = (A->asm21 || !first_set) ? v : 0;
     s->defined_pass = A->pass;
     A->sylab = NULL;
 }
@@ -475,8 +484,11 @@ static void do_if(asmst *A)
     uint16_t v = oper(A);
     if (A->operr)
         return; /* expression error -> assemble the body (as the source does) */
-    if (v & 1)
-        return; /* condition true (LSB set) -> assemble the body */
+    /* ASM 2.0 IF bug (Mike Douglas 2.1 patch 1D4Fh RAR/JC -> ORA H/JNZ): 2.0
+     * tests only bit 0 of the expression, ignoring the upper 15 bits; --asm21
+     * does a full 16-bit nonzero test as the manual describes. */
+    if (A->asm21 ? (v != 0) : (v & 1))
+        return; /* condition true -> assemble the body */
     skip_to_endif(A);
 }
 
@@ -614,10 +626,12 @@ int drasm_assemble(const void *src, size_t len,
                    drasm_emit_fn emit, void *emit_ctx,
                    drasm_listwriter_t *lw,
                    drasm_symtab_t *syms,
-                   drasm_asm_result_t *result)
+                   drasm_asm_result_t *result,
+                   const drasm_asmopts_t *opts)
 {
     asmst A;
     memset(&A, 0, sizeof A);
+    A.asm21 = (opts && opts->asm21);
 
     drasm_symtab_t local;
     int owns = 0;

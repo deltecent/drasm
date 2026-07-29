@@ -33,17 +33,25 @@ typedef struct {
     int      overflow;   /* non-zero if the symbol table overflowed (fatal) */
 } drasm_asm_result_t;
 
+/* Optional behavioral toggles. A NULL pointer (or a zeroed struct) selects the
+ * default faithful ASM 2.0 behavior — including its IF and SET bugs. */
+typedef struct {
+    int asm21;           /* apply Mike Douglas's ASM 2.1 IF/SET bug fixes */
+} drasm_asmopts_t;
+
 /* Assemble `src` (len bytes). Emitted bytes are delivered to `emit`/`emit_ctx`
  * (either may be NULL to discard output — useful for syntax-only runs). If `lw`
  * is non-NULL, a byte-exact .PRN listing is written to it during pass 1 (the
  * caller must drasm_list_init it first). If `syms` is non-NULL it is used and
  * left populated for inspection (caller frees with drasm_symtab_free); otherwise
- * an internal table is used and freed. Fills *result. Returns 0 on success,
- * non-zero on a fatal condition. */
+ * an internal table is used and freed. Fills *result. `opts` may be NULL for
+ * default ASM 2.0 behavior. Returns 0 on success, non-zero on a fatal
+ * condition. */
 int drasm_assemble(const void *src, size_t len,
                    drasm_emit_fn emit, void *emit_ctx,
                    drasm_listwriter_t *lw,
                    drasm_symtab_t *syms,
-                   drasm_asm_result_t *result);
+                   drasm_asm_result_t *result,
+                   const drasm_asmopts_t *opts);
 
 #endif /* DRASM_ASSEMBLER_H */
