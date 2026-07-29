@@ -21,13 +21,21 @@ static void log_emit(void *ctx, uint16_t a, uint8_t b)
     }
 }
 
-static drasm_asm_result_t run(const char *src, log_t *L, drasm_symtab_t *syms)
+static drasm_asm_result_t run_opts(const char *src, log_t *L,
+                                   drasm_symtab_t *syms,
+                                   const drasm_asmopts_t *opts)
 {
     L->n = 0;
     drasm_asm_result_t r;
     memset(&r, 0, sizeof r);
-    drasm_assemble(src, strlen(src), log_emit, L, NULL, syms, &r);
+    drasm_assemble(src, strlen(src), log_emit, L, NULL, syms, &r, opts);
     return r;
+}
+
+/* Default (ASM 2.0) run: NULL opts. */
+static drasm_asm_result_t run(const char *src, log_t *L, drasm_symtab_t *syms)
+{
+    return run_opts(src, L, syms, NULL);
 }
 
 /* Assert the emitted byte stream equals `exp` (length n). */
@@ -217,6 +225,69 @@ static void test_rst_out_of_range(void)
     CHECK(r.errors >= 4); /* four V errors, one per out-of-range RST */
 }
 
+/* ASM 2.0 IF bug vs --asm21 fix: 2.0 tests only bit 0, so an even nonzero
+ * condition is FALSE and the body is skipped; --asm21 does a full nonzero test
+ * and assembles it. */
+static void test_if_even_condition(void)
+{
+    static const char *src =
+        "\tORG 100H\r\n"
+        "\tIF 2\r\n"       /* bit0=0: 2.0 FALSE, 2.1 TRUE */
+        "\tDB 0AAH\r\n"
+        "\tENDIF\r\n"
+        "\tEND\r\n";
+    log_t L;
+
+    /* Default (2.0): body skipped, nothing emitted. */
+    drasm_asm_result_t r0 = run_opts(src, &L, NULL, NULL);
+    CHECK_EQ_INT(L.n, 0);
+    CHECK_EQ_INT(r0.errors, 0);
+
+    /* --asm21: body assembled, AA emitted at 0100. */
+    drasm_asmopts_t o21 = { .asm21 = 1 };
+    drasm_asm_result_t r1 = run_opts(src, &L, NULL, &o21);
+    CHECK_EQ_INT(L.n, 1);
+    CHECK_EQ_INT(L.byte[0], 0xAA);
+    CHECK_EQ_INT(L.addr[0], 0x0100);
+    CHECK_EQ_INT(r1.errors, 0);
+}
+
+/* ASM 2.0 SET bug vs --asm21 fix: the first SET of N leaves value 0 on the
+ * defining pass, so the guarded block is skipped there; on the output pass N is
+ * already SET (correct value), the block assembles, and TAG's address disagrees
+ * between passes -> a phase error. --asm21 evaluates the first SET correctly, so
+ * both passes agree and there is no phase error. Emitted bytes are identical in
+ * both modes (the output pass has the correct value either way). */
+static void test_set_first_value(void)
+{
+    static const char *src =
+        "\tORG 100H\r\n"
+        "N\tSET 1\r\n"
+        "\tIF N\r\n"        /* 2.0 defining pass: N=0 -> skip; output pass: N=1 */
+        "\tDB 0,0,0\r\n"
+        "\tENDIF\r\n"
+        "TAG:\tDB 0\r\n"
+        "\tEND\r\n";
+    /* Emitted bytes are identical in both modes (the output pass has the correct
+     * N either way): DB 0,0,0 then TAG's DB 0. The SET bug shows only as the
+     * phase error it induces, not in the byte stream. */
+    static const uint8_t exp[] = { 0x00, 0x00, 0x00, 0x00 };
+    log_t L;
+
+    /* Default (2.0): first SET leaves N=0 on the defining pass, so the block is
+     * skipped there but assembled on the output pass -> TAG's address disagrees
+     * between passes: a phase error. */
+    drasm_asm_result_t r0 = run_opts(src, &L, NULL, NULL);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK(r0.errors >= 1);
+
+    /* --asm21: N=1 on both passes, TAG is consistent, no phase error. */
+    drasm_asmopts_t o21 = { .asm21 = 1 };
+    drasm_asm_result_t r1 = run_opts(src, &L, NULL, &o21);
+    check_bytes(&L, exp, sizeof exp);
+    CHECK_EQ_INT(r1.errors, 0);
+}
+
 int main(void)
 {
     test_encodings();
@@ -226,5 +297,7 @@ int main(void)
     test_undefined_symbol_error();
     test_mnemonic_in_operand();
     test_rst_out_of_range();
+    test_if_even_condition();
+    test_set_first_value();
     TEST_MAIN_RETURN();
 }

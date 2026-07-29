@@ -57,8 +57,9 @@ static char *make_path(const char *base, size_t base_len, const char *suffix) {
 static void usage(const char *prog) {
     fprintf(stderr,
         "usage: %s SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]\n"
-        "                       [--no-hex] [--no-list] [--syntax-only]\n"
-        "   or: %s NAME[.pbz]      (CP/M param form; drives ignored, Z suppresses)\n",
+        "                       [--no-hex] [--no-list] [--syntax-only] [--asm21]\n"
+        "   or: %s NAME[.pbz]      (CP/M param form; drives ignored, Z suppresses)\n"
+        "  --asm21: apply Mike Douglas's ASM 2.1 IF/SET bug fixes (default: 2.0)\n",
         prog, prog);
 }
 
@@ -86,6 +87,10 @@ int drasm_parse_args(int argc, char **argv, drasm_config_t *cfg) {
             no_list = 1;
         } else if (strcmp(a, "--syntax-only") == 0) {
             syntax_only = 1;
+        } else if (strcmp(a, "--asm21") == 0) {
+            /* Orthogonal to output routing: deliberately NOT folded into
+             * has_modern so it can accompany the CP/M param form too. */
+            cfg->asm21 = 1;
         } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             usage(prog);
             return 1;

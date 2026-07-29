@@ -284,6 +284,15 @@ a OR b AND NOT c + d SHL e → a OR (b AND (NOT (c + (d SHL e))))
 - Like EQU but the label **may be reassigned** on later SET statements.
 - Value is valid from this SET until the next SET of that label.
 - Commonly used to control conditional assembly.
+- **2.0 SET bug (reproduced by default; fixed under `--asm21`)**: the *first*
+  assignment of a symbol via SET stores **0** instead of the evaluated
+  expression, because the "already a SET?" type check fails while the type is
+  still undefined and the value-expression path is bypassed. Later SETs (and the
+  output pass, where the type is already SET) store the correct value — so a
+  SET referenced by a conditional before its second assignment yields a phase
+  error. Mike Douglas's ASM 2.1 patch NOPs the offending call (`1DB2h C4→3A`);
+  `--asm21` selects the fixed behavior. See `do_set` in `src/assembler.c` and
+  golden `SETFIRST`.
 
 ### IF / ENDIF
 
@@ -298,6 +307,12 @@ ENDIF
 - `expression` operands must all be defined ahead of the IF.
 - Non-zero → statements 1..n are **assembled**.
 - Zero → statements are **listed but not assembled**.
+- **2.0 IF bug (reproduced by default; fixed under `--asm21`)**: genuine 2.0
+  tests only **bit 0** of the expression (an 8080 `RAR`/`JC`), so the upper 15
+  bits are ignored and an even non-zero condition such as `IF 2` is treated as
+  false. Mike Douglas's ASM 2.1 patch replaces the test with a full 16-bit
+  non-zero test (`1D4Fh 1F DA → B4 C2`, i.e. `ORA H`/`JNZ`); `--asm21` selects
+  it. See `do_if` in `src/assembler.c` and golden `IFEVEN`.
 - Used for "generic" programs selecting run-time variants. IFs may be used with
   EQU/SET-defined flags (e.g. `TRUE EQU 0FFFFH`, `FALSE EQU NOT TRUE`).
 - (Nesting behavior not explicitly specified in Ch.4; implement single-level as

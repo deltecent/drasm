@@ -17,12 +17,28 @@ make                                        # -> build-make/asm, build-make/load
 
 ```sh
 asm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
-                 [--no-hex] [--no-list] [--syntax-only]
+                 [--no-hex] [--no-list] [--syntax-only] [--asm21]
 asm NAME[.pbz]     # CP/M param form; drive letters ignored, Z suppresses,
                    # p3=X sends the listing to the console
 ```
 
 By default `asm foo.asm` writes `foo.HEX` and `foo.PRN` beside the source.
+
+### ASM 2.1 mode (`--asm21`)
+
+By default `asm` faithfully reproduces genuine ASM 2.0 — **including its two
+known bugs**. `--asm21` applies Mike Douglas's 2018 patch that fixes them
+(and reports `VER 2.1` in the banner):
+
+- **IF** — 2.0 tests only bit 0 of the condition, so an even nonzero value like
+  `IF 2` is treated as false. `--asm21` does a full 16-bit nonzero test, as the
+  manual describes.
+- **SET** — 2.0 leaves the value 0 the first time a symbol is defined with `SET`
+  (later definitions are fine), which can cause phase errors. `--asm21`
+  evaluates the first `SET` correctly.
+
+The default (2.0) behavior is unchanged, so existing HEX/PRN output stays
+byte-for-byte identical to the real assembler.
 
 `load` turns the assembler's HEX output into a runnable `.COM` file — the second
 half of the CP/M toolchain:
@@ -49,6 +65,7 @@ LOAD's FIRST/LAST ADDRESS, BYTES READ, and RECORDS WRITTEN statistics.
   ```sh
   python3 tests/golden/harness.py --check       # confirm ASM.COM is VER 2.0
   python3 tests/golden/harness.py --regen       # regenerate .HEX/.PRN fixtures
+  python3 tests/golden/harness.py --regen21     # 2.1 fixtures from patched ASM21.COM
   python3 tests/golden/harness.py --check-load  # confirm LOAD.COM is present
   python3 tests/golden/harness.py --regen-load  # regenerate .COM fixtures
   ```

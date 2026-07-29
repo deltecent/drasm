@@ -52,8 +52,9 @@ int main(int argc, char **argv) {
         return (rc == 1) ? 0 : rc;
     }
 
-    /* The real assembler prints its banner to the console at startup. */
-    printf("%s\n", DRASM_VERSION_BANNER);
+    /* The real assembler prints its banner to the console at startup. Under
+     * --asm21 we report VER 2.1 (Mike Douglas's version-byte patch). */
+    printf("%s\n", cfg.asm21 ? DRASM_VERSION_BANNER_21 : DRASM_VERSION_BANNER);
 
     size_t srclen = 0;
     char *src = slurp(cfg.source_path, &srclen);
@@ -105,10 +106,11 @@ int main(int argc, char **argv) {
     drasm_symtab_init(&syms);
 
     drasm_asm_result_t result;
+    drasm_asmopts_t opts = { .asm21 = cfg.asm21 };
     drasm_assemble(src, srclen,
                    hexf ? drasm_hex_emit : NULL, hexf ? (void *)&hw : NULL,
                    prnf ? &lw : NULL,
-                   &syms, &result);
+                   &syms, &result, &opts);
 
     if (hexf)
         drasm_hex_finish(&hw, result.start_addr);

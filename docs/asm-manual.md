@@ -112,7 +112,7 @@ options:
 
 ```
 asm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
-                 [--no-hex] [--no-list] [--syntax-only]
+                 [--no-hex] [--no-list] [--syntax-only] [--asm21]
 ```
 
 | Option | Effect |
@@ -123,6 +123,7 @@ asm SOURCE[.asm] [-o OUT.hex] [-l OUT.prn | --list-console]
 | `--no-hex` | do not generate the HEX file |
 | `--no-list` | do not generate the listing file |
 | `--syntax-only` | generate neither output file (a fast check of program syntax) |
+| `--asm21` | apply the ASM 2.1 corrections to the `IF` and `SET` directives (see Sections 4.4 and 4.5) |
 
 > **The one difference from CP/M ASM 2.0 is here.** Under CP/M the assembler was
 > started as `ASM filename.p1p2p3`, where the three-letter group named the disk
@@ -502,6 +503,15 @@ An `EQU` defines a label with a single, permanent value, while a `SET` defines a
 value that is valid from the current `SET` statement to the next `SET` of the
 same label. `SET` is most often used to control conditional assembly.
 
+> **ASM 2.0 note.** Genuine ASM 2.0 has a defect in the `SET` directive: the
+> *first* time a symbol is assigned with `SET`, the assembler stores the value 0
+> rather than the value of the expression. Every later `SET` of that symbol
+> stores the correct value. If such a symbol is used in a conditional assembly
+> expression before it is assigned a second time, the first and second passes can
+> disagree and a phase error results. ASM faithfully reproduces this behavior by
+> default; the `--asm21` option corrects it so that the first `SET` stores the
+> proper value.
+
 ## 4.5. The IF and ENDIF Directives
 
 The `IF` and `ENDIF` statements delimit a range of statements that are to be
@@ -551,6 +561,14 @@ CONOUT  EQU CRTBASE+1 ;CONSOLE OUTPUT
 
 Here the program assembles for a Teletype based at port `10H`. Changing the one
 statement to `TTY EQU FALSE` assembles instead for a CRT based at port `20H`.
+
+> **ASM 2.0 note.** Although this manual describes the `IF` expression as
+> non-zero for true, genuine ASM 2.0 in fact tests only the least significant bit
+> of the expression: a value is true when bit 0 is one and false when bit 0 is
+> zero, ignoring the upper fifteen bits. An even, non-zero condition such as
+> `IF 2` is therefore treated as false. ASM reproduces this behavior by default;
+> the `--asm21` option performs the full sixteen-bit test described above, so any
+> non-zero value is true.
 
 ## 4.6. The DB Directive
 

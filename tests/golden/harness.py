@@ -30,6 +30,11 @@ EXPECTED_DIR = os.path.join(HERE, "expected")
 DEFAULT_MACHINE = os.path.expanduser("~/src/altairsim/examples/cpm")
 MACHINE_TOML = "cpm22-buffered.toml"
 
+# Cases whose output differs under the ASM 2.1 patch; --regen21 writes their
+# expected/NAME.asm21.{hex,prn} from the patched ASM21.COM. Keep in sync with
+# run_golden.py's ASM21_CASES.
+ASM21_CASES = ("IFEVEN", "SETFIRST")
+
 
 class Guest:
     """A booted CP/M guest under altairsim, driven over MCP JSON-RPC/stdio."""
@@ -105,10 +110,40 @@ class Guest:
         for f in sorted(files - self._KEEP):
             self.cmd(f"ERA {f}")
 
-    def assemble(self, asm_path):
+    # Mike Douglas's ASM 2.0 -> 2.1 patch, as (memory-addr, from, to) triples.
+    # File offset = addr - 0x100 (a .COM image loads at 0100H). See
+    # deramp.com "Patches to ASM 2.0".
+    _ASM21_PATCH = (
+        (0x1DB2, b"\xC4", b"\x3A"),          # SET bug: CNZ -> LDA (NOP the call)
+        (0x1D4F, b"\x1F\xDA", b"\xB4\xC2"),   # IF bug: RAR/JC -> ORA H/JNZ
+        (0x0FB7, b"\x30", b"\x31"),           # version byte '0' -> '1'
+    )
+
+    def make_asm21(self):
+        """Create ASM21.COM on the CP/M disk: a copy of ASM.COM with Mike
+        Douglas's three-byte 2.1 patch applied. Round-trips the binary through
+        the host bridge (W to host, patch, R back)."""
+        self.cmd("W ASM.COM ASM.COM")  # binary copy CP/M -> host
+        host = os.path.join(self.work, "ASM.COM")
+        with open(host, "rb") as fh:
+            img = bytearray(fh.read())
+        for addr, old, new in self._ASM21_PATCH:
+            off = addr - 0x100
+            if img[off:off + len(old)] != old:
+                raise RuntimeError(
+                    f"ASM.COM patch mismatch at {addr:#06x}: "
+                    f"expected {old.hex()} got {img[off:off+len(old)].hex()} "
+                    "(is this really VER 2.0?)")
+            img[off:off + len(new)] = new
+        with open(os.path.join(self.work, "ASM21.COM"), "wb") as fh:
+            fh.write(img)
+        self.cmd("R ASM21.COM")  # host -> CP/M
+
+    def assemble(self, asm_path, asm_cmd="ASM"):
         """Assemble asm_path under CP/M; return (console, hex_bytes, prn_bytes).
 
         hex_bytes/prn_bytes are None when the assembler suppressed that output.
+        `asm_cmd` selects the assembler (ASM for 2.0, ASM21 for the patched 2.1).
         """
         base = os.path.splitext(os.path.basename(asm_path))[0].upper()[:8]
         cpm_asm = base + ".ASM"
@@ -120,7 +155,7 @@ class Guest:
             fh.write(crlf)
 
         self.cmd(f"R {cpm_asm}")
-        console = self.cmd(f"ASM {base}", timeout_ms=60000)
+        console = self.cmd(f"{asm_cmd} {base}", timeout_ms=60000)
         self.cmd(f"W {base}.HEX {base}.HEX T")
         self.cmd(f"W {base}.PRN {base}.PRN T")
 
@@ -204,6 +239,45 @@ def regen(names):
                 if data is None:
                     continue
                 out = os.path.join(EXPECTED_DIR, base + ext)
+                with open(out, "wb") as fh:
+                    fh.write(data)
+                print(f"wrote {os.path.relpath(out, HERE)} ({len(data)} bytes)")
+    return 0
+
+
+def regen21(names):
+    """Regenerate expected/NAME.asm21.{hex,prn} from a patched ASM21.COM.
+
+    These are the authoritative ASM 2.1 fixtures: the genuine 2.0 ASM.COM with
+    Mike Douglas's three-byte patch applied, never drasm self-output.
+    """
+    os.makedirs(EXPECTED_DIR, exist_ok=True)
+    want = {n.lower() for n in names} if names else None
+    cases = []
+    for c in sorted(f for f in os.listdir(CASES_DIR) if f.lower().endswith(".asm")):
+        base = os.path.splitext(c)[0].upper()
+        if base not in ASM21_CASES:
+            continue
+        if want and base.lower() not in want and c.lower() not in want:
+            continue
+        cases.append(c)
+    if not cases:
+        print("no matching ASM21 cases", file=sys.stderr)
+        return 1
+    with Guest() as g:
+        g.free_disk()      # free space before staging the patched assembler
+        g.make_asm21()     # create ASM21.COM on the disk
+        for c in cases:
+            base = os.path.splitext(c)[0].upper()[:8]
+            console, hx, prn = g.assemble(os.path.join(CASES_DIR, c),
+                                          asm_cmd="ASM21")
+            if "VER 2.1" not in console:
+                print(f"!! {c}: patched ASM did not report VER 2.1",
+                      file=sys.stderr)
+            for ext, data in ((".hex", hx), (".prn", prn)):
+                if data is None:
+                    continue
+                out = os.path.join(EXPECTED_DIR, base + ".asm21" + ext)
                 with open(out, "wb") as fh:
                     fh.write(data)
                 print(f"wrote {os.path.relpath(out, HERE)} ({len(data)} bytes)")
@@ -300,6 +374,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--regen", action="store_true",
                     help="regenerate expected/ fixtures from ASM.COM")
+    ap.add_argument("--regen21", action="store_true",
+                    help="regenerate expected/*.asm21.* from patched ASM21.COM")
     ap.add_argument("--check", action="store_true",
                     help="verify the disk's ASM.COM is VER 2.0")
     ap.add_argument("--regen-load", dest="regen_load", action="store_true",
@@ -314,6 +390,8 @@ def main():
         return check_load()
     if args.regen:
         return regen(args.names)
+    if args.regen21:
+        return regen21(args.names)
     if args.regen_load:
         return regen_load(args.names)
     ap.print_help()
